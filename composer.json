@@ -1,0 +1,57 @@
+{
+    "name": "phramecms/routing",
+    "description": "PSR-7 / PSR-15 HTTP routing, middleware dispatch, and structured error handling for PhrameCMS.",
+    "type": "library",
+    "license": "MIT",
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://git.itsup.dk/PhrameCMS/core.git"
+        }
+    ],
+    "require": {
+        "php": "^8.5",
+        "nyholm/psr7": "^1.8",
+        "phramecms/core": "dev-main",
+        "psr/http-factory": "^1.0",
+        "psr/http-message": "^2.0",
+        "psr/http-server-handler": "^1.0",
+        "psr/http-server-middleware": "^1.0"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.95",
+        "infection/infection": "^0.35.12",
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^13.0",
+        "spaze/phpstan-disallowed-calls": "^4.15"
+    },
+    "autoload": {
+        "psr-4": {
+            "PhrameCms\\Routing\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "PhrameCms\\Routing\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "infection/extension-installer": true
+        },
+        "sort-packages": true
+    },
+    "scripts": {
+        "lint": "find src tests -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l",
+        "stan": "phpstan analyse --memory-limit=512M",
+        "cs:check": "php-cs-fixer fix --dry-run --diff",
+        "cs:fix": "php-cs-fixer fix",
+        "test": "phpunit",
+        "check": [
+            "@lint",
+            "@stan",
+            "@cs:check",
+            "@test"
+        ]
+    }
+}
