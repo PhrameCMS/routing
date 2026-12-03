@@ -1,6 +1,6 @@
 # AGENTS.md — `phramecms/routing`
 
-> Shared ecosystem rules: [`PhrameCMS/cms/docs/agentic-workflow.md`](https://git.itsup.dk/PhrameCMS/cms/src/branch/main/docs/agentic-workflow.md)
+> Shared ecosystem rules: [`PhrameCMS/cms/docs/agentic-workflow.md`](https://github.com/PhrameCMS/cms/blob/main/docs/agentic-workflow.md)
 
 ## Module Purpose
 `phramecms/routing` provides PSR-7 / PSR-15 HTTP routing, middleware dispatch, and structured error handling for PhrameCMS:
@@ -19,8 +19,8 @@
 - No authentication/token verification logic (`phramecms/user` provides auth middleware)
 - No HTML templating or frontend view rendering
 
-## Dependencies (Early `0.x` Forgejo VCS)
-- `phramecms/core` via `https://git.itsup.dk/PhrameCMS/core.git`
+## Dependencies (Early `0.x` GitHub VCS)
+- `phramecms/core` via `https://github.com/PhrameCMS/core.git`
 - PSR-7, PSR-15 & PSR-17 interfaces (`psr/http-message`, `psr/http-server-handler`, `psr/http-server-middleware`, `psr/http-factory`)
 - `nyholm/psr7` (`^1.8`) — default PSR-7/PSR-17 implementation wired strictly in `RoutingModule` (never leaked into public contracts)
 
@@ -30,7 +30,7 @@
 - All HTTP dispatch tests MUST run in-process without requiring a live web server.
 
 ## Workflow & Verification
-1. Pick issues with `status/ready` + zero open Forgejo dependencies.
+1. Pick issues with `status/ready` + zero open GitHub issue blockers.
 2. Flip to `status/in-progress`, branch `feat/issue-<id>-<slug>`, implement + tests.
 3. Run `composer check` before pushing.
 4. Open PR with `Closes #<id>`, flip issue to `status/in-review`. Human merge by default unless `agent/auto-merge` is set and CI is green.

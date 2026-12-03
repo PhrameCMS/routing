@@ -11,8 +11,8 @@ PSR-7 / PSR-15 HTTP kernel, routing, and middleware pipeline module for **Phrame
 
 ## Explicitly Out of Scope
 
-- Headless CMS endpoint generation or OpenAPI serialization (see [`phramecms/api`](https://git.itsup.dk/PhrameCMS/api))
-- Authentication or RBAC policy evaluation (provided as middleware by [`phramecms/user`](https://git.itsup.dk/PhrameCMS/user))
+- Headless CMS endpoint generation or OpenAPI serialization (see [`phramecms/api`](https://github.com/PhrameCMS/api))
+- Authentication or RBAC policy evaluation (provided as middleware by [`phramecms/user`](https://github.com/PhrameCMS/user))
 - HTML templating or frontend rendering
 
 ## Dependencies
@@ -23,4 +23,4 @@ PSR-7 / PSR-15 HTTP kernel, routing, and middleware pipeline module for **Phrame
 
 ## Ecosystem
 
-Part of the [PhrameCMS](https://git.itsup.dk/org/PhrameCMS) multi-repo suite. See [`PhrameCMS/cms`](https://git.itsup.dk/PhrameCMS/cms) for the starter distribution and architecture docs.
+Part of the [PhrameCMS](https://github.com/PhrameCMS) multi-repo suite. See [`PhrameCMS/cms`](https://github.com/PhrameCMS/cms) for the starter distribution and architecture docs.
