@@ -19,8 +19,8 @@
 - No authentication/token verification logic (`phramecms/user` provides auth middleware)
 - No HTML templating or frontend view rendering
 
-## Dependencies (Early `0.x` GitHub VCS)
-- `phramecms/core` via `https://github.com/PhrameCMS/core.git`
+## Dependencies
+- `phramecms/core` (`^0.1` via Packagist)
 - PSR-7, PSR-15 & PSR-17 interfaces (`psr/http-message`, `psr/http-server-handler`, `psr/http-server-middleware`, `psr/http-factory`)
 - `nyholm/psr7` (`^1.8`) — default PSR-7/PSR-17 implementation wired strictly in `RoutingModule` (never leaked into public contracts)
 
