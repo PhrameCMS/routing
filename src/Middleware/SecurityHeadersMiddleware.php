@@ -1,0 +1,102 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\Routing\Middleware;
+
+use InvalidArgumentException;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Server\MiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
+
+/**
+ * Opt-in PSR-15 middleware that attaches configurable HTTP security and cache-control
+ * headers to responses matching a configured path prefix.
+ */
+final readonly class SecurityHeadersMiddleware implements MiddlewareInterface
+{
+    public const string DEFAULT_CONTENT_SECURITY_POLICY = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'";
+    public const string DEFAULT_X_FRAME_OPTIONS = 'DENY';
+    public const string DEFAULT_X_CONTENT_TYPE_OPTIONS = 'nosniff';
+    public const string DEFAULT_REFERRER_POLICY = 'same-origin';
+    public const string DEFAULT_HTML_CACHE_CONTROL = 'no-store';
+    public const string DEFAULT_ASSET_CACHE_CONTROL = 'public, max-age=3600';
+
+    private string $pathPrefix;
+    private ?string $assetsPrefix;
+
+    public function __construct(
+        string $pathPrefix = '/',
+        ?string $assetsPrefix = null,
+        private string $contentSecurityPolicy = self::DEFAULT_CONTENT_SECURITY_POLICY,
+        private string $xFrameOptions = self::DEFAULT_X_FRAME_OPTIONS,
+        private string $xContentTypeOptions = self::DEFAULT_X_CONTENT_TYPE_OPTIONS,
+        private string $referrerPolicy = self::DEFAULT_REFERRER_POLICY,
+        private ?string $htmlCacheControl = self::DEFAULT_HTML_CACHE_CONTROL,
+        private string $assetCacheControl = self::DEFAULT_ASSET_CACHE_CONTROL,
+    ) {
+        if (!str_starts_with($pathPrefix, '/')) {
+            throw new InvalidArgumentException('Path prefix must start with "/".');
+        }
+
+        if ($assetsPrefix !== null && !str_starts_with($assetsPrefix, '/')) {
+            throw new InvalidArgumentException('Assets prefix must start with "/".');
+        }
+
+        $normalizedPathPrefix = rtrim($pathPrefix, '/');
+        $this->pathPrefix = $normalizedPathPrefix === '' ? '/' : $normalizedPathPrefix;
+        $this->assetsPrefix = $assetsPrefix === null
+            ? null
+            : (str_ends_with($assetsPrefix, '/') ? $assetsPrefix : $assetsPrefix . '/');
+    }
+
+    public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+    {
+        $response = $handler->handle($request);
+        $path = $request->getUri()->getPath();
+
+        if (!$this->matchesPathPrefix($path)) {
+            return $response;
+        }
+
+        $referrerPolicy = strtolower(trim($response->getHeaderLine('Referrer-Policy'))) === 'no-referrer'
+            ? 'no-referrer'
+            : $this->referrerPolicy;
+
+        $response = $response
+            ->withHeader('Content-Security-Policy', $this->contentSecurityPolicy)
+            ->withHeader('X-Frame-Options', $this->xFrameOptions)
+            ->withHeader('X-Content-Type-Options', $this->xContentTypeOptions)
+            ->withHeader('Referrer-Policy', $referrerPolicy);
+
+        $statusCode = $response->getStatusCode();
+        if ($this->matchesAssetsPrefix($path) && $statusCode >= 200 && $statusCode < 400) {
+            if (!$response->hasHeader('Cache-Control')) {
+                return $response->withHeader('Cache-Control', $this->assetCacheControl);
+            }
+
+            return $response;
+        }
+
+        if ($this->htmlCacheControl !== null) {
+            return $response->withHeader('Cache-Control', $this->htmlCacheControl);
+        }
+
+        return $response;
+    }
+
+    private function matchesPathPrefix(string $path): bool
+    {
+        if ($this->pathPrefix === '/') {
+            return str_starts_with($path, '/');
+        }
+
+        return $path === $this->pathPrefix || str_starts_with($path, $this->pathPrefix . '/');
+    }
+
+    private function matchesAssetsPrefix(string $path): bool
+    {
+        return $this->assetsPrefix !== null && str_starts_with($path, $this->assetsPrefix);
+    }
+}
