@@ -143,7 +143,7 @@ final class Router implements RouterInterface
     {
         $length = strlen($normalizedPath);
         $offset = 0;
-        $regex = '~^';
+        $regex = '~\A';
         $groups = [];
         $seenParams = [];
         $paramIndex = 0;
@@ -207,14 +207,7 @@ final class Router implements RouterInterface
                 ));
             }
 
-            $escapedRequirement = preg_replace('/(?<!\\\\)~/', '\~', $requirement);
-            if ($escapedRequirement === null) {
-                throw new InvalidArgumentException(sprintf(
-                    'Invalid requirement regex for parameter "%s" in route "%s".',
-                    $paramName,
-                    $route->name,
-                ));
-            }
+            $escapedRequirement = self::escapeDelimiter($requirement);
 
             $groupName = 'p' . $paramIndex;
             ++$paramIndex;
@@ -224,7 +217,7 @@ final class Router implements RouterInterface
             $offset = $closePos + 1;
         }
 
-        $regex .= '$~';
+        $regex .= '\z~';
 
         set_error_handler(static fn(): bool => true);
         try {
@@ -245,6 +238,38 @@ final class Router implements RouterInterface
             'regex' => $regex,
             'groups' => $groups,
         ];
+    }
+
+    private static function escapeDelimiter(string $requirement): string
+    {
+        $escaped = '';
+        $isEscaped = false;
+        $length = strlen($requirement);
+
+        for ($index = 0; $index < $length; ++$index) {
+            $char = $requirement[$index];
+
+            if ($isEscaped) {
+                $escaped .= $char;
+                $isEscaped = false;
+                continue;
+            }
+
+            if ($char === '\\') {
+                $escaped .= $char;
+                $isEscaped = true;
+                continue;
+            }
+
+            if ($char === '~') {
+                $escaped .= '\~';
+                continue;
+            }
+
+            $escaped .= $char;
+        }
+
+        return $escaped;
     }
 
     /**
