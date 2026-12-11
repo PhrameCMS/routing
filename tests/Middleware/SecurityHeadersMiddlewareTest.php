@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
+use Nyholm\Psr7\Uri;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Kernel;
@@ -16,11 +17,13 @@ use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Middleware\SecurityHeadersMiddleware;
 use PhrameCms\Routing\Route;
 use PhrameCms\Routing\RouteCollection;
+use PhrameCms\Routing\Router;
 use PhrameCms\Routing\RoutingModule;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\UriInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use ReflectionClass;
 use ReflectionNamedType;
@@ -77,13 +80,76 @@ final class SecurityHeadersMiddlewareTest extends TestCase
             );
         }
 
-        // Empty URI path does not start with "/" and is left untouched.
-        $emptyPathResponse = $middleware->process(
-            new ServerRequest('GET', 'http://localhost'),
-            $this->stubHandler(new Response(200)),
+        // Empty URI path normalizes to "/" and receives full security headers.
+        foreach (['GET', 'POST'] as $method) {
+            $emptyPathResponse = $middleware->process(
+                new ServerRequest($method, 'https://example.test'),
+                $this->stubHandler(new Response(200)),
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_CONTENT_SECURITY_POLICY,
+                $emptyPathResponse->getHeaderLine('Content-Security-Policy'),
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_X_FRAME_OPTIONS,
+                $emptyPathResponse->getHeaderLine('X-Frame-Options'),
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_X_CONTENT_TYPE_OPTIONS,
+                $emptyPathResponse->getHeaderLine('X-Content-Type-Options'),
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_REFERRER_POLICY,
+                $emptyPathResponse->getHeaderLine('Referrer-Policy'),
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_HTML_CACHE_CONTROL,
+                $emptyPathResponse->getHeaderLine('Cache-Control'),
+            );
+        }
+    }
+
+    public function testPathAndAssetsPrefixNormalizationMatchesRouterForMissingAndRepeatedSlashes(): void
+    {
+        $routes = new RouteCollection();
+        $routes->add(new Route(
+            name: 'admin.delete',
+            methods: ['POST'],
+            path: '/admin/delete',
+            handler: static fn(): ResponseInterface => new Response(200),
+        ));
+        $router = new Router($routes);
+
+        $middleware = new SecurityHeadersMiddleware(
+            pathPrefix: '//admin///',
+            assetsPrefix: '//admin/assets///',
         );
-        self::assertFalse($emptyPathResponse->hasHeader('Content-Security-Policy'));
-        self::assertFalse($emptyPathResponse->hasHeader('Cache-Control'));
+
+        foreach (['admin/delete', '//admin/delete', '/admin/delete/'] as $rawPath) {
+            self::assertSame('admin.delete', $router->match('POST', $rawPath)->route->name);
+
+            $request = $this->requestWithRawPath('POST', $rawPath);
+            self::assertSame($rawPath, $request->getUri()->getPath());
+
+            $response = $middleware->process($request, $this->stubHandler(new Response(200)));
+            self::assertSame(SecurityHeadersMiddleware::DEFAULT_CONTENT_SECURITY_POLICY, $response->getHeaderLine('Content-Security-Policy'));
+            self::assertSame('DENY', $response->getHeaderLine('X-Frame-Options'));
+            self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+        }
+
+        foreach (['admin/assets/app.css', '//admin/assets/app.css', '/admin/assets/app.css'] as $rawAssetPath) {
+            $request = $this->requestWithRawPath('GET', $rawAssetPath);
+            $response = $middleware->process($request, $this->stubHandler(new Response(200)));
+            self::assertSame('DENY', $response->getHeaderLine('X-Frame-Options'));
+            self::assertSame('public, max-age=3600', $response->getHeaderLine('Cache-Control'));
+        }
+
+        foreach (['', 'admin-other/delete', '//admin-other/delete'] as $nonMatchingRawPath) {
+            $request = $this->requestWithRawPath('GET', $nonMatchingRawPath);
+            $response = $middleware->process($request, $this->stubHandler(new Response(200)));
+            self::assertFalse($response->hasHeader('Content-Security-Policy'));
+            self::assertFalse($response->hasHeader('Cache-Control'));
+        }
     }
 
     public function testPrefixMatchingHandlesExactNestedAndCollisionPaths(): void
@@ -325,6 +391,99 @@ final class SecurityHeadersMiddlewareTest extends TestCase
         self::assertFalse($response->hasHeader('X-Content-Type-Options'));
         self::assertFalse($response->hasHeader('Referrer-Policy'));
         self::assertFalse($response->hasHeader('Cache-Control'));
+    }
+
+    private function requestWithRawPath(string $method, string $rawPath): ServerRequestInterface
+    {
+        $baseUri = new Uri('https://example.test');
+        $rawUri = new class ($baseUri, $rawPath) implements UriInterface {
+            public function __construct(
+                private readonly UriInterface $inner,
+                private readonly string $rawPath,
+            ) {}
+
+            public function getScheme(): string
+            {
+                return $this->inner->getScheme();
+            }
+
+            public function getAuthority(): string
+            {
+                return $this->inner->getAuthority();
+            }
+
+            public function getUserInfo(): string
+            {
+                return $this->inner->getUserInfo();
+            }
+
+            public function getHost(): string
+            {
+                return $this->inner->getHost();
+            }
+
+            public function getPort(): ?int
+            {
+                return $this->inner->getPort();
+            }
+
+            public function getPath(): string
+            {
+                return $this->rawPath;
+            }
+
+            public function getQuery(): string
+            {
+                return $this->inner->getQuery();
+            }
+
+            public function getFragment(): string
+            {
+                return $this->inner->getFragment();
+            }
+
+            public function withScheme(string $scheme): UriInterface
+            {
+                return new self($this->inner->withScheme($scheme), $this->rawPath);
+            }
+
+            public function withUserInfo(string $user, ?string $password = null): UriInterface
+            {
+                return new self($this->inner->withUserInfo($user, $password), $this->rawPath);
+            }
+
+            public function withHost(string $host): UriInterface
+            {
+                return new self($this->inner->withHost($host), $this->rawPath);
+            }
+
+            public function withPort(?int $port): UriInterface
+            {
+                return new self($this->inner->withPort($port), $this->rawPath);
+            }
+
+            public function withPath(string $path): UriInterface
+            {
+                return new self($this->inner, $path);
+            }
+
+            public function withQuery(string $query): UriInterface
+            {
+                return new self($this->inner->withQuery($query), $this->rawPath);
+            }
+
+            public function withFragment(string $fragment): UriInterface
+            {
+                return new self($this->inner->withFragment($fragment), $this->rawPath);
+            }
+
+            public function __toString(): string
+            {
+                return $this->inner->getScheme() . '://' . $this->inner->getHost() . $this->rawPath;
+            }
+        };
+
+        return (new ServerRequest($method, 'https://example.test'))->withUri($rawUri);
     }
 
     private function stubHandler(ResponseInterface $response): RequestHandlerInterface

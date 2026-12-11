@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use PhrameCms\Routing\Contract\RouterInterface;
 use PhrameCms\Routing\Exception\MethodNotAllowedException;
 use PhrameCms\Routing\Exception\RouteNotFoundException;
+use PhrameCms\Routing\Internal\PathNormalizer;
 
 /**
  * Deterministic route matcher supporting static and parameterized paths,
@@ -38,7 +39,7 @@ final class Router implements RouterInterface
     public function match(string $method, string $path): RouteMatch
     {
         $normalizedMethod = strtoupper(trim($method));
-        $normalizedPath = self::normalizePath($path);
+        $normalizedPath = PathNormalizer::normalize($path);
 
         $this->compileRoutesIfNeeded();
 
@@ -115,7 +116,7 @@ final class Router implements RouterInterface
         $dynamicRoutes = [];
 
         foreach ($allRoutes as $route) {
-            $normalizedPath = self::normalizePath($route->path);
+            $normalizedPath = PathNormalizer::normalize($route->path);
 
             if (!str_contains($normalizedPath, '{') && !str_contains($normalizedPath, '}')) {
                 $staticRoutes[$normalizedPath][] = $route;
@@ -133,13 +134,6 @@ final class Router implements RouterInterface
         $this->staticRoutes = $staticRoutes;
         $this->dynamicRoutes = $dynamicRoutes;
         $this->compiledCount = $count;
-    }
-
-    private static function normalizePath(string $path): string
-    {
-        $trimmed = trim($path, '/');
-
-        return $trimmed === '' ? '/' : '/' . $trimmed;
     }
 
     /**
