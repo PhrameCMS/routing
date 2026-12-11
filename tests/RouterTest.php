@@ -155,13 +155,97 @@ final class RouterTest extends TestCase
                     'range' => '[0-9]+~[0-9]+',
                 ],
             ),
+            new Route(
+                name: 'tilde.leading',
+                methods: ['GET'],
+                path: '/leading/{val}',
+                handler: 'tilde.leading',
+                requirements: ['val' => '~[0-9]+'],
+            ),
+            new Route(
+                name: 'tilde.already_escaped',
+                methods: ['GET'],
+                path: '/escaped/{val}',
+                handler: 'tilde.already_escaped',
+                requirements: ['val' => 'a\~b'],
+            ),
+            new Route(
+                name: 'tilde.even_backslashes',
+                methods: ['GET'],
+                path: '/even/{val}',
+                handler: 'tilde.even_backslashes',
+                requirements: ['val' => 'a\\\\~b'],
+            ),
+            new Route(
+                name: 'tilde.odd_backslashes',
+                methods: ['GET'],
+                path: '/odd/{val}',
+                handler: 'tilde.odd_backslashes',
+                requirements: ['val' => 'a\\\\\\~b'],
+            ),
+            new Route(
+                name: 'tilde.four_backslashes',
+                methods: ['GET'],
+                path: '/four/{val}',
+                handler: 'tilde.four_backslashes',
+                requirements: ['val' => 'a\\\\\\\\~b'],
+            ),
         ]);
 
         $router = new Router($routes);
-        $match = $router->match('GET', '/archive/posts/2020~2026');
 
+        $match = $router->match('GET', '/archive/posts/2020~2026');
         self::assertSame('archive', $match->route->name);
         self::assertSame(['kind' => 'posts', 'range' => '2020~2026'], $match->params);
+
+        $leading = $router->match('GET', '/leading/~42');
+        self::assertSame('tilde.leading', $leading->route->name);
+        self::assertSame(['val' => '~42'], $leading->params);
+
+        $escaped = $router->match('GET', '/escaped/a~b');
+        self::assertSame('tilde.already_escaped', $escaped->route->name);
+        self::assertSame(['val' => 'a~b'], $escaped->params);
+
+        $even = $router->match('GET', '/even/a\\~b');
+        self::assertSame('tilde.even_backslashes', $even->route->name);
+        self::assertSame(['val' => 'a\\~b'], $even->params);
+
+        $odd = $router->match('GET', '/odd/a\\~b');
+        self::assertSame('tilde.odd_backslashes', $odd->route->name);
+        self::assertSame(['val' => 'a\\~b'], $odd->params);
+
+        $four = $router->match('GET', '/four/a\\\\~b');
+        self::assertSame('tilde.four_backslashes', $four->route->name);
+        self::assertSame(['val' => 'a\\\\~b'], $four->params);
+
+        $this->expectException(RouteNotFoundException::class);
+        $router->match('GET', '/even/a~b');
+    }
+
+    public function testDynamicRouteAnchorsStartAndEndStrictly(): void
+    {
+        $routes = new RouteCollection([
+            new Route(
+                name: 'user.show',
+                methods: ['GET'],
+                path: '/users/{id}',
+                handler: 'user.show',
+                requirements: ['id' => '[0-9]+'],
+            ),
+        ]);
+
+        $router = new Router($routes);
+
+        self::assertSame(['id' => '42'], $router->match('GET', '/users/42')->params);
+
+        foreach (["/users/42\n", "/extra/users/42", "\n/users/42"] as $invalidPath) {
+            try {
+                $router->match('GET', $invalidPath);
+                self::fail(sprintf('Expected RouteNotFoundException for path %s.', json_encode($invalidPath, JSON_THROW_ON_ERROR)));
+            } catch (RouteNotFoundException) {
+                $this->addToAssertionCount(1);
+            }
+        }
     }
 
     public function testNormalizesTrailingSlashesConsistently(): void
