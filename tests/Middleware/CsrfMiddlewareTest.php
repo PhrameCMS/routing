@@ -17,6 +17,7 @@ use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Middleware\CsrfMiddleware;
 use PhrameCms\Routing\Route;
 use PhrameCms\Routing\RouteCollection;
+use PhrameCms\Routing\Router;
 use PhrameCms\Routing\RoutingModule;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
@@ -24,6 +25,7 @@ use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Http\Message\UriInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use ReflectionClass;
 use ReflectionNamedType;
@@ -486,13 +488,75 @@ final class CsrfMiddlewareTest extends TestCase
             self::assertSame(200, $postResponse->getStatusCode(), "Expected pass-through on {$nonMatchingPath}");
         }
 
-        // Root prefix "/" (normalized from "///") matches all "/" paths, skips empty URI path.
+        // Root prefix "/" (normalized from "///") matches all paths including empty URI path "".
         $rootScoped = $this->createMiddleware(pathPrefix: '///');
         $rootGet = $rootScoped->process(new ServerRequest('GET', '/contact'), $this->stubHandler(new Response(200)));
         self::assertCount(1, $rootGet->getHeader('Set-Cookie'));
 
-        $emptyPathGet = $rootScoped->process(new ServerRequest('GET', 'http://example.com'), $this->stubHandler(new Response(200)));
-        self::assertSame([], $emptyPathGet->getHeader('Set-Cookie'));
+        $emptyPathGet = $rootScoped->process(new ServerRequest('GET', 'https://example.test'), $this->stubHandler(new Response(200)));
+        self::assertCount(1, $emptyPathGet->getHeader('Set-Cookie'));
+
+        $emptyPathPost = $this->createMiddleware(pathPrefix: '/')->process(
+            new ServerRequest('POST', 'https://example.test'),
+            $this->stubHandler(new Response(200)),
+        );
+        $this->assertForbiddenProblemDetails($emptyPathPost, null, 'root-scoped POST with empty path');
+    }
+
+    public function testPathPrefixNormalizationMatchesRouterForEmptyMissingAndRepeatedSlashes(): void
+    {
+        $routes = new RouteCollection();
+        $routes->add(new Route(
+            name: 'home.submit',
+            methods: ['POST'],
+            path: '/',
+            handler: static fn(): ResponseInterface => new Response(200),
+        ));
+        $routes->add(new Route(
+            name: 'admin.delete',
+            methods: ['POST'],
+            path: '/admin/delete',
+            handler: static fn(): ResponseInterface => new Response(200),
+        ));
+        $router = new Router($routes);
+
+        // Empty path matches Router::match('POST', '') -> '/' and is rejected by CsrfMiddleware(pathPrefix: '/').
+        self::assertSame('home.submit', $router->match('POST', '')->route->name);
+        $rootResponse = $this->createMiddleware(pathPrefix: '/')->process(
+            new ServerRequest('POST', 'https://example.test'),
+            $this->stubHandler(new Response(200)),
+        );
+        $this->assertForbiddenProblemDetails($rootResponse, null, 'empty path root POST');
+
+        // Repeated leading/trailing slashes on configured pathPrefix are collapsed identically to Router.
+        $adminScoped = $this->createMiddleware(pathPrefix: '//admin///');
+
+        $rawPaths = [
+            'missing leading slash' => 'admin/delete',
+            'repeated leading slashes' => '//admin/delete',
+            'trailing slash' => '/admin/delete/',
+            'exact prefix missing leading slash' => 'admin',
+            'exact prefix repeated leading slashes' => '///admin///',
+        ];
+
+        foreach ($rawPaths as $label => $rawPath) {
+            if (str_contains($rawPath, 'delete')) {
+                self::assertSame('admin.delete', $router->match('POST', $rawPath)->route->name, "Router parity for {$label}");
+            }
+
+            $request = $this->requestWithRawPath('POST', $rawPath);
+            self::assertSame($rawPath, $request->getUri()->getPath(), "Stub URI must preserve raw path for {$label}");
+
+            $response = $adminScoped->process($request, $this->stubHandler(new Response(200)));
+            $this->assertForbiddenProblemDetails($response, $rawPath, $label);
+        }
+
+        // Prefix collision with missing/repeated leading slashes still passes through untouched.
+        foreach (['admin-other/delete', '//admin-other/delete', ''] as $nonMatchingRawPath) {
+            $request = $this->requestWithRawPath('POST', $nonMatchingRawPath);
+            $response = $adminScoped->process($request, $this->stubHandler(new Response(200)));
+            self::assertSame(200, $response->getStatusCode(), "Expected pass-through for raw path '{$nonMatchingRawPath}'");
+        }
     }
 
     public function testCookieOptionsAndClearCookieHeader(): void
@@ -754,6 +818,99 @@ final class CsrfMiddlewareTest extends TestCase
         }
 
         self::assertSame($expected, $decoded, "Unexpected Problem Details payload for {$context}");
+    }
+
+    private function requestWithRawPath(string $method, string $rawPath): ServerRequestInterface
+    {
+        $baseUri = new Uri('https://example.test');
+        $rawUri = new class ($baseUri, $rawPath) implements UriInterface {
+            public function __construct(
+                private readonly UriInterface $inner,
+                private readonly string $rawPath,
+            ) {}
+
+            public function getScheme(): string
+            {
+                return $this->inner->getScheme();
+            }
+
+            public function getAuthority(): string
+            {
+                return $this->inner->getAuthority();
+            }
+
+            public function getUserInfo(): string
+            {
+                return $this->inner->getUserInfo();
+            }
+
+            public function getHost(): string
+            {
+                return $this->inner->getHost();
+            }
+
+            public function getPort(): ?int
+            {
+                return $this->inner->getPort();
+            }
+
+            public function getPath(): string
+            {
+                return $this->rawPath;
+            }
+
+            public function getQuery(): string
+            {
+                return $this->inner->getQuery();
+            }
+
+            public function getFragment(): string
+            {
+                return $this->inner->getFragment();
+            }
+
+            public function withScheme(string $scheme): UriInterface
+            {
+                return new self($this->inner->withScheme($scheme), $this->rawPath);
+            }
+
+            public function withUserInfo(string $user, ?string $password = null): UriInterface
+            {
+                return new self($this->inner->withUserInfo($user, $password), $this->rawPath);
+            }
+
+            public function withHost(string $host): UriInterface
+            {
+                return new self($this->inner->withHost($host), $this->rawPath);
+            }
+
+            public function withPort(?int $port): UriInterface
+            {
+                return new self($this->inner->withPort($port), $this->rawPath);
+            }
+
+            public function withPath(string $path): UriInterface
+            {
+                return new self($this->inner, $path);
+            }
+
+            public function withQuery(string $query): UriInterface
+            {
+                return new self($this->inner->withQuery($query), $this->rawPath);
+            }
+
+            public function withFragment(string $fragment): UriInterface
+            {
+                return new self($this->inner->withFragment($fragment), $this->rawPath);
+            }
+
+            public function __toString(): string
+            {
+                return $this->inner->getScheme() . '://' . $this->inner->getHost() . $this->rawPath;
+            }
+        };
+
+        return (new ServerRequest($method, 'https://example.test'))->withUri($rawUri);
     }
 
     private function stubHandler(ResponseInterface $response): RequestHandlerInterface

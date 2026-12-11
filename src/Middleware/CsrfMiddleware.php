@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use PhrameCms\Routing\Http\ProblemDetails;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
 use PhrameCms\Routing\Http\RequestHelper;
+use PhrameCms\Routing\Internal\PathNormalizer;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -69,8 +70,7 @@ final readonly class CsrfMiddleware implements MiddlewareInterface
                 throw new InvalidArgumentException('Path prefix must start with "/".');
             }
 
-            $normalizedPrefix = rtrim($pathPrefix, '/');
-            $this->pathPrefix = $normalizedPrefix === '' ? '/' : $normalizedPrefix;
+            $this->pathPrefix = PathNormalizer::normalize($pathPrefix);
         } else {
             $this->pathPrefix = null;
         }
@@ -78,7 +78,13 @@ final readonly class CsrfMiddleware implements MiddlewareInterface
 
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        if ($this->pathPrefix !== null && !self::matchesPathPrefix($request->getUri()->getPath(), $this->pathPrefix)) {
+        if (
+            $this->pathPrefix !== null
+            && !PathNormalizer::matchesPrefix(
+                PathNormalizer::normalize($request->getUri()->getPath()),
+                $this->pathPrefix,
+            )
+        ) {
             return $handler->handle($request);
         }
 
@@ -145,15 +151,6 @@ final readonly class CsrfMiddleware implements MiddlewareInterface
         }
 
         return implode('; ', $parts);
-    }
-
-    private static function matchesPathPrefix(string $path, string $pathPrefix): bool
-    {
-        if ($pathPrefix === '/') {
-            return str_starts_with($path, '/');
-        }
-
-        return $path === $pathPrefix || str_starts_with($path, $pathPrefix . '/');
     }
 
     private function extractValidCookieToken(ServerRequestInterface $request): ?string

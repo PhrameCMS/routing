@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhrameCms\Routing\Middleware;
 
 use InvalidArgumentException;
+use PhrameCms\Routing\Internal\PathNormalizer;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
@@ -44,19 +45,16 @@ final readonly class SecurityHeadersMiddleware implements MiddlewareInterface
             throw new InvalidArgumentException('Assets prefix must start with "/".');
         }
 
-        $normalizedPathPrefix = rtrim($pathPrefix, '/');
-        $this->pathPrefix = $normalizedPathPrefix === '' ? '/' : $normalizedPathPrefix;
-        $this->assetsPrefix = $assetsPrefix === null
-            ? null
-            : (str_ends_with($assetsPrefix, '/') ? $assetsPrefix : $assetsPrefix . '/');
+        $this->pathPrefix = PathNormalizer::normalize($pathPrefix);
+        $this->assetsPrefix = $assetsPrefix === null ? null : PathNormalizer::normalize($assetsPrefix);
     }
 
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
         $response = $handler->handle($request);
-        $path = $request->getUri()->getPath();
+        $normalizedPath = PathNormalizer::normalize($request->getUri()->getPath());
 
-        if (!$this->matchesPathPrefix($path)) {
+        if (!PathNormalizer::matchesPrefix($normalizedPath, $this->pathPrefix)) {
             return $response;
         }
 
@@ -71,7 +69,12 @@ final readonly class SecurityHeadersMiddleware implements MiddlewareInterface
             ->withHeader('Referrer-Policy', $referrerPolicy);
 
         $statusCode = $response->getStatusCode();
-        if ($this->matchesAssetsPrefix($path) && $statusCode >= 200 && $statusCode < 400) {
+        if (
+            $this->assetsPrefix !== null
+            && PathNormalizer::matchesPrefix($normalizedPath, $this->assetsPrefix)
+            && $statusCode >= 200
+            && $statusCode < 400
+        ) {
             if (!$response->hasHeader('Cache-Control')) {
                 return $response->withHeader('Cache-Control', $this->assetCacheControl);
             }
@@ -84,19 +87,5 @@ final readonly class SecurityHeadersMiddleware implements MiddlewareInterface
         }
 
         return $response;
-    }
-
-    private function matchesPathPrefix(string $path): bool
-    {
-        if ($this->pathPrefix === '/') {
-            return str_starts_with($path, '/');
-        }
-
-        return $path === $this->pathPrefix || str_starts_with($path, $this->pathPrefix . '/');
-    }
-
-    private function matchesAssetsPrefix(string $path): bool
-    {
-        return $this->assetsPrefix !== null && str_starts_with($path, $this->assetsPrefix);
     }
 }
