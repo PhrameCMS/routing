@@ -3,11 +3,11 @@
 > Shared ecosystem rules: [`PhrameCMS/cms/docs/agentic-workflow.md`](https://github.com/PhrameCMS/cms/blob/main/docs/agentic-workflow.md)
 
 ## Module Purpose
-`phramecms/routing` provides PSR-7 / PSR-15 HTTP routing, middleware dispatch, and structured error handling for PhrameCMS:
-- `Route` & `RouteCollection` with typed path parameters, HTTP methods, names, and metadata
+`phramecms/routing` provides PSR-7 / PSR-15 HTTP routing, middleware dispatch, structured error handling, and opt-in HTTP security helpers for PhrameCMS:
+- `Route`, `RouteCollection`, and `SessionRoute` with typed path parameters, HTTP methods, names, metadata, and safe-by-construction session route registration
 - Tagged `RouteProviderInterface` discovery
-- PSR-15 middleware pipeline (global + per-route)
-- Consistent RFC 9457 Problem Details (`application/problem+json`) error responder
+- PSR-15 middleware pipeline (global + per-route) plus opt-in `CsrfMiddleware` and `SecurityHeadersMiddleware`
+- Shared HTTP helpers (`SafeUrlValidator`, `RequestHelper`) and consistent RFC 9457 Problem Details (`application/problem+json`) error responder
 - SAPI-independent `HttpKernel` for deterministic in-process testing
 
 ## Zero Vendor Leak Boundary (PSR-7 / PSR-15 / PSR-17)
@@ -20,7 +20,7 @@
 - No HTML templating or frontend view rendering
 
 ## Dependencies
-- `phramecms/core` (`^0.1` via Packagist)
+- `phramecms/core` (`^0.2` via Packagist)
 - PSR-7, PSR-15 & PSR-17 interfaces (`psr/http-message`, `psr/http-server-handler`, `psr/http-server-middleware`, `psr/http-factory`)
 - `nyholm/psr7` (`^1.8`) — default PSR-7/PSR-17 implementation wired strictly in `RoutingModule` (never leaked into public contracts)
 
