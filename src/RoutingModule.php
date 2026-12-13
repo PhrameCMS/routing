@@ -6,6 +6,8 @@ namespace PhrameCms\Routing;
 
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\TaggedContainerInterface;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
@@ -25,6 +27,7 @@ final class RoutingModule implements ModuleInterface
 
     public function __construct(
         private readonly bool $debug = false,
+        private readonly bool $logHttp4xx = false,
     ) {}
 
     public function name(): string
@@ -96,9 +99,10 @@ final class RoutingModule implements ModuleInterface
             ),
         );
 
+        $logHttp4xx = $this->logHttp4xx;
         $builder->singleton(
             HttpKernel::class,
-            static function (ContainerInterface $container): HttpKernel {
+            static function (ContainerInterface $container) use ($logHttp4xx): HttpKernel {
                 $globalMiddlewares = [];
                 if ($container instanceof TaggedContainerInterface) {
                     foreach ($container->tagged(HttpKernel::MIDDLEWARE_TAG) as $middleware) {
@@ -115,11 +119,22 @@ final class RoutingModule implements ModuleInterface
                     }
                 }
 
+                $loggerFactory = $container->has(LoggerChannelFactoryInterface::class)
+                    ? self::resolveTypedService($container, LoggerChannelFactoryInterface::class)
+                    : null;
+
+                $logContext = $container->has(LogContextStoreInterface::class)
+                    ? self::resolveTypedService($container, LogContextStoreInterface::class)
+                    : null;
+
                 return new HttpKernel(
                     router: self::resolveTypedService($container, RouterInterface::class),
                     problemDetailsResponder: self::resolveTypedService($container, ProblemDetailsResponder::class),
                     container: $container,
                     globalMiddlewares: $globalMiddlewares,
+                    loggerFactory: $loggerFactory,
+                    logContext: $logContext,
+                    logHttp4xx: $logHttp4xx,
                 );
             },
         );

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace PhrameCms\Routing;
 
 use Closure;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Routing\Contract\RouterInterface;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
 use PhrameCms\Routing\Middleware\MiddlewarePipeline;
@@ -13,6 +15,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Throwable;
 
@@ -23,6 +26,7 @@ final class HttpKernel implements RequestHandlerInterface
     public const string CORRELATION_ID_ATTRIBUTE = 'phrame.correlation_id';
     public const string CORRELATION_ID_HEADER = 'X-Correlation-Id';
     public const string MIDDLEWARE_TAG = 'phrame.http_middleware';
+    public const string LOG_CHANNEL = 'routing';
 
     /** @var list<MiddlewareInterface> */
     private readonly array $globalMiddlewares;
@@ -35,6 +39,9 @@ final class HttpKernel implements RequestHandlerInterface
         private readonly ProblemDetailsResponder $problemDetailsResponder,
         private readonly ?ContainerInterface $container = null,
         iterable $globalMiddlewares = [],
+        private readonly ?LoggerChannelFactoryInterface $loggerFactory = null,
+        private readonly ?LogContextStoreInterface $logContext = null,
+        private readonly bool $logHttp4xx = false,
     ) {
         $normalized = [];
         foreach ($globalMiddlewares as $middleware) {
@@ -54,8 +61,38 @@ final class HttpKernel implements RequestHandlerInterface
             ->withHeader(self::CORRELATION_ID_HEADER, $correlationId)
             ->withAttribute(self::CORRELATION_ID_ATTRIBUTE, $correlationId);
 
+        $method = $request->getMethod();
+        $path = $request->getUri()->getPath();
+
+        $run = fn(): ResponseInterface => $this->handleWithinScope($request, $correlationId, $method, $path);
+
+        if ($this->logContext === null) {
+            return $run();
+        }
+
+        return $this->logContext->with([
+            'correlation_id' => $correlationId,
+            'transport' => 'http',
+            'http_method' => $method,
+            'http_path' => $path,
+        ], $run);
+    }
+
+    private function handleWithinScope(
+        ServerRequestInterface $request,
+        string $correlationId,
+        string $method,
+        string $path,
+    ): ResponseInterface {
+        $startedAt = hrtime(true);
+        $routeName = null;
+        $loggedClientError = false;
+        $logger = $this->routingLogger();
+
         try {
-            $match = $this->router->match($request->getMethod(), $request->getUri()->getPath());
+            $match = $this->router->match($method, $path);
+            $routeName = $match->route->name;
+            $this->logContext?->set('route', $routeName);
 
             $request = $request
                 ->withAttribute(self::ROUTE_ATTRIBUTE, $match->route)
@@ -70,13 +107,65 @@ final class HttpKernel implements RequestHandlerInterface
             $response = $pipeline->handle($request);
         } catch (Throwable $exception) {
             $response = $this->problemDetailsResponder->respond($exception, $request);
+            $status = $response->getStatusCode();
+
+            if ($logger !== null) {
+                if ($status >= 500) {
+                    $logger->error('Unhandled exception in HTTP request.', [
+                        'exception' => $exception,
+                        'status' => $status,
+                        'http_method' => $method,
+                        'http_path' => $path,
+                        'route' => $routeName,
+                    ]);
+                } elseif ($status === 400 || $status === 405) {
+                    $exceptionContext = [
+                        'exception' => $exception,
+                        'status' => $status,
+                        'http_method' => $method,
+                        'http_path' => $path,
+                        'route' => $routeName,
+                    ];
+
+                    if ($this->logHttp4xx) {
+                        $logger->info('HTTP client error exception.', $exceptionContext);
+                        $loggedClientError = true;
+                    } else {
+                        $logger->debug('HTTP client error exception.', $exceptionContext);
+                    }
+                }
+            }
         }
 
         if ($response->getHeaderLine(self::CORRELATION_ID_HEADER) === '') {
             $response = $response->withHeader(self::CORRELATION_ID_HEADER, $correlationId);
         }
 
+        if ($logger !== null) {
+            $status = $response->getStatusCode();
+
+            if ($this->logHttp4xx && !$loggedClientError && $status >= 400 && $status < 500) {
+                $logger->info('HTTP client error response.', [
+                    'status' => $status,
+                    'http_method' => $method,
+                    'http_path' => $path,
+                    'route' => $routeName,
+                ]);
+            }
+
+            $durationMs = (hrtime(true) - $startedAt) / 1_000_000.0;
+            $logger->debug('HTTP request completed.', [
+                'status' => $status,
+                'duration_ms' => $durationMs,
+            ]);
+        }
+
         return $response;
+    }
+
+    private function routingLogger(): ?LoggerInterface
+    {
+        return $this->loggerFactory?->channel(self::LOG_CHANNEL);
     }
 
     /**
