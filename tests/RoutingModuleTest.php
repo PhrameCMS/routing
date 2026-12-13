@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace PhrameCms\Routing\Tests;
 
 use Nyholm\Psr7\Factory\Psr17Factory;
+use PhrameCms\Core\Container\ContainerBuilder;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Kernel;
@@ -16,6 +19,7 @@ use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Route;
 use PhrameCms\Routing\RouteCollection;
 use PhrameCms\Routing\RoutingModule;
+use PhrameCms\Routing\Tests\Support\RecordingLoggerChannelFactory;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
@@ -300,6 +304,159 @@ final class RoutingModuleTest extends TestCase
         } catch (ContainerException $e) {
             self::assertInstanceOf(RuntimeException::class, $e->getPrevious());
             self::assertStringContainsString(MiddlewareInterface::class, $e->getPrevious()->getMessage());
+        }
+    }
+
+    public function testWiresLoggerChannelFactoryLogContextStoreAndLogHttp4xxIntoHttpKernel(): void
+    {
+        $psr17 = new Psr17Factory();
+
+        $loggingOverrideModule = new class implements ModuleInterface {
+            public function name(): string
+            {
+                return 'test.logging_override';
+            }
+
+            public function dependencies(): array
+            {
+                return [];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(
+                    LoggerChannelFactoryInterface::class,
+                    static function (ContainerInterface $container): RecordingLoggerChannelFactory {
+                        $logContext = $container->get(LogContextStoreInterface::class);
+                        TestCase::assertInstanceOf(LogContextStoreInterface::class, $logContext);
+
+                        return new RecordingLoggerChannelFactory($logContext);
+                    },
+                );
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        // 1. With logHttp4xx: true
+        $kernelLog4xx = new Kernel([new RoutingModule(logHttp4xx: true), $loggingOverrideModule]);
+        $kernelLog4xx->boot();
+
+        $factory = $kernelLog4xx->container()->get(LoggerChannelFactoryInterface::class);
+        self::assertInstanceOf(RecordingLoggerChannelFactory::class, $factory);
+
+        $httpKernel = $kernelLog4xx->container()->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+
+        $response404 = $httpKernel->handle(
+            $psr17->createServerRequest('GET', '/wired-missing')
+                ->withHeader('X-Correlation-Id', 'wired-corr-404'),
+        );
+        self::assertSame(404, $response404->getStatusCode());
+        self::assertCount(2, $factory->entries);
+        self::assertSame('routing', $factory->entries[0]['channel']);
+        self::assertSame('info', $factory->entries[0]['level']);
+        self::assertSame(404, $factory->entries[0]['context']['status']);
+        self::assertSame([
+            'correlation_id' => 'wired-corr-404',
+            'transport' => 'http',
+            'http_method' => 'GET',
+            'http_path' => '/wired-missing',
+        ], $factory->entries[0]['ambient']);
+        self::assertSame('debug', $factory->entries[1]['level']);
+
+        $logContext = $kernelLog4xx->container()->get(LogContextStoreInterface::class);
+        self::assertInstanceOf(LogContextStoreInterface::class, $logContext);
+        self::assertSame([], $logContext->all());
+
+        // 2. With default logHttp4xx: false
+        $kernelDefault = new Kernel([new RoutingModule(), $loggingOverrideModule]);
+        $kernelDefault->boot();
+
+        $defaultFactory = $kernelDefault->container()->get(LoggerChannelFactoryInterface::class);
+        self::assertInstanceOf(RecordingLoggerChannelFactory::class, $defaultFactory);
+
+        $defaultHttpKernel = $kernelDefault->container()->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $defaultHttpKernel);
+
+        $defaultHttpKernel->handle($psr17->createServerRequest('GET', '/wired-missing'));
+        self::assertCount(1, $defaultFactory->entries);
+        self::assertSame('debug', $defaultFactory->entries[0]['level']);
+    }
+
+    public function testSupportsStandaloneContainerWithoutLoggingBindingsAndRejectsInvalidOnes(): void
+    {
+        $psr17 = new Psr17Factory();
+
+        // Standalone ContainerBuilder without Kernel (no LoggerChannelFactoryInterface / LogContextStoreInterface)
+        $builder = new ContainerBuilder();
+        (new RoutingModule())->register($builder);
+        $standaloneContainer = $builder->build();
+
+        $standaloneKernel = $standaloneContainer->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $standaloneKernel);
+        self::assertSame(404, $standaloneKernel->handle($psr17->createServerRequest('GET', '/standalone'))->getStatusCode());
+
+        // Invalid LoggerChannelFactoryInterface binding fails loudly
+        $badLoggerModule = new class implements ModuleInterface {
+            public function name(): string
+            {
+                return 'test.bad_logger_factory';
+            }
+
+            public function dependencies(): array
+            {
+                return [];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(LoggerChannelFactoryInterface::class, static fn(): object => new stdClass());
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $kernelBadLogger = new Kernel([new RoutingModule(), $badLoggerModule]);
+        $kernelBadLogger->boot();
+
+        try {
+            $kernelBadLogger->container()->get(HttpKernel::class);
+            self::fail('Expected ContainerException wrapping RuntimeException for invalid LoggerChannelFactoryInterface.');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(RuntimeException::class, $e->getPrevious());
+            self::assertStringContainsString(LoggerChannelFactoryInterface::class, $e->getPrevious()->getMessage());
+        }
+
+        // Invalid LogContextStoreInterface binding fails loudly
+        $badContextModule = new class implements ModuleInterface {
+            public function name(): string
+            {
+                return 'test.bad_log_context';
+            }
+
+            public function dependencies(): array
+            {
+                return [];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(LogContextStoreInterface::class, static fn(): object => new stdClass());
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $kernelBadContext = new Kernel([new RoutingModule(), $badContextModule]);
+        $kernelBadContext->boot();
+
+        try {
+            $kernelBadContext->container()->get(HttpKernel::class);
+            self::fail('Expected ContainerException wrapping RuntimeException for invalid LogContextStoreInterface.');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(RuntimeException::class, $e->getPrevious());
+            self::assertStringContainsString(LogContextStoreInterface::class, $e->getPrevious()->getMessage());
         }
     }
 }
