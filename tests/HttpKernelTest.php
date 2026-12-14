@@ -140,6 +140,9 @@ final class HttpKernelTest extends TestCase
         self::assertSame(405, $methodNotAllowedResponse->getStatusCode());
         self::assertSame('application/problem+json', $methodNotAllowedResponse->getHeaderLine('Content-Type'));
         self::assertSame('GET', $methodNotAllowedResponse->getHeaderLine('Allow'));
+        $methodNotAllowedData = self::decodeJson((string) $methodNotAllowedResponse->getBody());
+        self::assertSame(['GET'], $methodNotAllowedData['allowed_methods']);
+        self::assertArrayNotHasKey('allowedMethods', $methodNotAllowedData);
 
         // 4. 403 AuthorizationException
         $forbiddenResponse = $kernelProd->handle($psr17->createServerRequest('POST', '/api/v1/admin/secret'));
@@ -158,6 +161,10 @@ final class HttpKernelTest extends TestCase
         self::assertSame([
             ['path' => 'title', 'message' => 'Title is required.', 'keyword' => 'required'],
         ], $validationData['errors']);
+        self::assertSame([
+            'title' => ['Title is required.'],
+        ], $validationData['errors_by_path']);
+        self::assertArrayNotHasKey('errorsByPath', $validationData);
 
         // 6a. 500 with debug: false (masks internal details)
         $prodBoomResponse = $kernelProd->handle($psr17->createServerRequest('GET', '/api/v1/boom'));
