@@ -47,7 +47,7 @@ final class ProblemDetailsResponder
                 status: 405,
                 detail: $exception->getMessage() !== '' ? $exception->getMessage() : 'Method not allowed.',
                 instance: $instance,
-                extensions: ['allowedMethods' => $exception->allowedMethods()],
+                extensions: ['allowed_methods' => $exception->allowedMethods()],
             );
         } elseif ($exception instanceof HttpException) {
             $status = $exception->statusCode();
@@ -61,6 +61,7 @@ final class ProblemDetailsResponder
                 instance: $instance,
             );
         } elseif ($exception instanceof ValidationException) {
+            $validationResult = $exception->validationResult();
             $problem = new ProblemDetails(
                 type: 'https://phramecms.dev/problems/validation-error',
                 title: 'Unprocessable Content',
@@ -68,7 +69,8 @@ final class ProblemDetailsResponder
                 detail: $exception->getMessage() !== '' ? $exception->getMessage() : 'Validation failed.',
                 instance: $instance,
                 extensions: [
-                    'errors' => $exception->validationResult()->toArray()['errors'],
+                    'errors' => $validationResult->toArray()['errors'],
+                    'errors_by_path' => $validationResult->errorsByPath(),
                 ],
             );
         } elseif ($exception instanceof AuthorizationException) {

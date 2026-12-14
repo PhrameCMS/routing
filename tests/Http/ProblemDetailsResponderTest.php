@@ -85,7 +85,8 @@ final class ProblemDetailsResponderTest extends TestCase
         self::assertSame('https://phramecms.dev/problems/method-not-allowed', $payload['type']);
         self::assertSame('Method Not Allowed', $payload['title']);
         self::assertSame(405, $payload['status']);
-        self::assertSame(['GET', 'POST'], $payload['allowedMethods']);
+        self::assertSame(['GET', 'POST'], $payload['allowed_methods']);
+        self::assertArrayNotHasKey('allowedMethods', $payload);
         self::assertSame('/api/v1/articles', $payload['instance']);
     }
 
@@ -95,6 +96,7 @@ final class ProblemDetailsResponderTest extends TestCase
         $request = $this->psr17->createServerRequest('POST', '/api/v1/articles');
         $validation = ValidationException::fromResult(ValidationResult::invalid([
             new ValidationError('title', 'Must not be empty.', 'minLength'),
+            new ValidationError('title', 'Must be trimmed.', 'pattern'),
             new ValidationError('slug', 'Must match pattern.', 'pattern'),
         ]));
 
@@ -109,8 +111,14 @@ final class ProblemDetailsResponderTest extends TestCase
         self::assertSame(422, $payload['status']);
         self::assertSame([
             ['path' => 'title', 'message' => 'Must not be empty.', 'keyword' => 'minLength'],
+            ['path' => 'title', 'message' => 'Must be trimmed.', 'keyword' => 'pattern'],
             ['path' => 'slug', 'message' => 'Must match pattern.', 'keyword' => 'pattern'],
         ], $payload['errors']);
+        self::assertSame([
+            'title' => ['Must not be empty.', 'Must be trimmed.'],
+            'slug' => ['Must match pattern.'],
+        ], $payload['errors_by_path']);
+        self::assertArrayNotHasKey('errorsByPath', $payload);
     }
 
     public function testMapsAuthorizationExceptionTo403(): void
