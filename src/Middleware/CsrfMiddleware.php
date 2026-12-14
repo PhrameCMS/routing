@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhrameCms\Routing\Middleware;
 
 use InvalidArgumentException;
+use PhrameCms\Routing\Contract\CsrfFailureResponderInterface;
 use PhrameCms\Routing\Http\ProblemDetails;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
 use PhrameCms\Routing\Http\RequestHelper;
@@ -56,6 +57,7 @@ final readonly class CsrfMiddleware implements MiddlewareInterface
         private ?int $maxAgeSeconds = null,
         private bool $enforceOriginCheck = true,
         ?string $pathPrefix = null,
+        private ?CsrfFailureResponderInterface $failureResponder = null,
     ) {
         self::assertValidCookieName($cookieName);
         self::assertValidCookiePath($cookiePath);
@@ -179,13 +181,17 @@ final readonly class CsrfMiddleware implements MiddlewareInterface
 
     private static function passesOriginAndFetchMetadataCheck(ServerRequestInterface $request): bool
     {
-        $secFetchSite = trim($request->getHeaderLine('Sec-Fetch-Site'));
-        if ($secFetchSite !== '' && strtolower($secFetchSite) !== 'same-origin') {
+        $secFetchSite = strtolower(trim($request->getHeaderLine('Sec-Fetch-Site')));
+        if ($secFetchSite !== '' && $secFetchSite !== 'same-origin') {
             return false;
         }
 
         $origin = trim($request->getHeaderLine('Origin'));
         if ($origin !== '') {
+            if (strtolower($origin) === 'null') {
+                return $secFetchSite === 'same-origin';
+            }
+
             return self::matchesRequestOrigin($request, $origin);
         }
 
@@ -305,6 +311,10 @@ final readonly class CsrfMiddleware implements MiddlewareInterface
 
     private function forbiddenResponse(ServerRequestInterface $request): ResponseInterface
     {
+        if ($this->failureResponder !== null) {
+            return $this->failureResponder->respond($request);
+        }
+
         $path = $request->getUri()->getPath();
         $problem = new ProblemDetails(
             type: self::FORBIDDEN_TYPE,

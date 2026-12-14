@@ -12,6 +12,7 @@ use Nyholm\Psr7\Uri;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Kernel;
+use PhrameCms\Routing\Contract\CsrfFailureResponderInterface;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Middleware\CsrfMiddleware;
@@ -44,11 +45,25 @@ final class CsrfMiddlewareTest extends TestCase
         $constructor = $reflection->getConstructor();
         self::assertNotNull($constructor);
         $constructorParams = $constructor->getParameters();
-        self::assertCount(10, $constructorParams);
+        self::assertCount(11, $constructorParams);
         self::assertInstanceOf(ReflectionNamedType::class, $constructorParams[0]->getType());
         self::assertSame(ResponseFactoryInterface::class, $constructorParams[0]->getType()->getName());
         self::assertInstanceOf(ReflectionNamedType::class, $constructorParams[1]->getType());
         self::assertSame(StreamFactoryInterface::class, $constructorParams[1]->getType()->getName());
+        self::assertInstanceOf(ReflectionNamedType::class, $constructorParams[10]->getType());
+        self::assertSame(CsrfFailureResponderInterface::class, $constructorParams[10]->getType()->getName());
+        self::assertTrue($constructorParams[10]->allowsNull());
+        self::assertTrue($constructorParams[10]->isDefaultValueAvailable());
+        self::assertNull($constructorParams[10]->getDefaultValue());
+
+        $responderReflection = new ReflectionClass(CsrfFailureResponderInterface::class);
+        $respond = $responderReflection->getMethod('respond');
+        $respondParams = $respond->getParameters();
+        self::assertCount(1, $respondParams);
+        self::assertInstanceOf(ReflectionNamedType::class, $respondParams[0]->getType());
+        self::assertSame(ServerRequestInterface::class, $respondParams[0]->getType()->getName());
+        self::assertInstanceOf(ReflectionNamedType::class, $respond->getReturnType());
+        self::assertSame(ResponseInterface::class, $respond->getReturnType()->getName());
 
         $process = $reflection->getMethod('process');
         $processParams = $process->getParameters();
@@ -446,6 +461,261 @@ final class CsrfMiddlewareTest extends TestCase
         );
     }
 
+    public function testOriginNullRequiresSameOriginSecFetchSiteAndValidLayerTwoToken(): void
+    {
+        $middleware = $this->createMiddleware();
+        $otherToken = str_repeat('b1', 32);
+
+        $allowedCases = [
+            'origin null with same-origin and form token' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login/one-time',
+                ['Origin' => 'null', 'Sec-Fetch-Site' => 'same-origin'],
+            ))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()]),
+            'origin NULL with Same-Origin case variations' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login/one-time',
+                ['Origin' => 'NULL', 'Sec-Fetch-Site' => 'Same-Origin'],
+            ))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()]),
+            'origin Null with padded whitespace and SAME-ORIGIN' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login/one-time',
+                ['Origin' => '  Null  ', 'Sec-Fetch-Site' => '  SAME-ORIGIN  '],
+            ))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()]),
+            'origin null with same-origin and header token' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login/one-time',
+                [
+                    'Origin' => 'null',
+                    'Sec-Fetch-Site' => 'same-origin',
+                    CsrfMiddleware::CSRF_HEADER => self::validToken(),
+                ],
+            ))->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()]),
+        ];
+
+        foreach ($allowedCases as $label => $request) {
+            $capturedToken = null;
+            $response = $middleware->process(
+                $request,
+                $this->capturingHandler(
+                    new Response(200),
+                    static function (ServerRequestInterface $req) use (&$capturedToken): void {
+                        $capturedToken = $req->getAttribute(CsrfMiddleware::TOKEN_ATTRIBUTE);
+                    },
+                ),
+            );
+
+            self::assertSame(200, $response->getStatusCode(), "Expected 200 for case: {$label}");
+            self::assertSame(self::validToken(), $capturedToken, "Expected verified token attribute for case: {$label}");
+        }
+
+        $rejectedLayerOneCases = [
+            'origin null with omitted Sec-Fetch-Site' => ['Origin' => 'null'],
+            'origin null with whitespace-only Sec-Fetch-Site' => ['Origin' => 'null', 'Sec-Fetch-Site' => '   '],
+            'origin null with same-site' => ['Origin' => 'null', 'Sec-Fetch-Site' => 'same-site'],
+            'origin null with cross-site' => ['Origin' => 'null', 'Sec-Fetch-Site' => 'cross-site'],
+            'origin null with none' => ['Origin' => 'null', 'Sec-Fetch-Site' => 'none'],
+            'origin NULL with omitted Sec-Fetch-Site' => ['Origin' => 'NULL'],
+            'origin NULL with same-site' => ['Origin' => 'NULL', 'Sec-Fetch-Site' => 'Same-Site'],
+            'origin NULL with cross-site' => ['Origin' => 'NULL', 'Sec-Fetch-Site' => 'Cross-Site'],
+            'origin NULL with none' => ['Origin' => 'NULL', 'Sec-Fetch-Site' => 'None'],
+            'origin list containing null with same-origin' => ['Origin' => 'null, https://example.com', 'Sec-Fetch-Site' => 'same-origin'],
+        ];
+
+        foreach ($rejectedLayerOneCases as $label => $headers) {
+            $handlerCalled = false;
+            $request = (new ServerRequest('POST', 'https://example.com/admin/login/one-time', $headers))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()]);
+
+            $response = $middleware->process(
+                $request,
+                $this->capturingHandler(
+                    new Response(200),
+                    static function () use (&$handlerCalled): void {
+                        $handlerCalled = true;
+                    },
+                ),
+            );
+
+            self::assertFalse($handlerCalled, "Handler must not run for case: {$label}");
+            $this->assertForbiddenProblemDetails($response, '/admin/login/one-time', $label);
+        }
+
+        $rejectedLayerTwoCases = [
+            'origin null + same-origin + missing cookie' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login/one-time',
+                ['Origin' => 'null', 'Sec-Fetch-Site' => 'same-origin'],
+            ))->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()]),
+            'origin null + same-origin + missing candidate token' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login/one-time',
+                ['Origin' => 'null', 'Sec-Fetch-Site' => 'same-origin'],
+            ))->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()]),
+            'origin null + same-origin + mismatched form token' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login/one-time',
+                ['Origin' => 'null', 'Sec-Fetch-Site' => 'same-origin'],
+            ))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => $otherToken]),
+            'origin NULL + Same-Origin + mismatched header token' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login/one-time',
+                [
+                    'Origin' => 'NULL',
+                    'Sec-Fetch-Site' => 'Same-Origin',
+                    CsrfMiddleware::CSRF_HEADER => $otherToken,
+                ],
+            ))->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()]),
+        ];
+
+        foreach ($rejectedLayerTwoCases as $label => $request) {
+            $handlerCalled = false;
+            $response = $middleware->process(
+                $request,
+                $this->capturingHandler(
+                    new Response(200),
+                    static function () use (&$handlerCalled): void {
+                        $handlerCalled = true;
+                    },
+                ),
+            );
+
+            self::assertFalse($handlerCalled, "Handler must not run for case: {$label}");
+            $this->assertForbiddenProblemDetails($response, '/admin/login/one-time', $label);
+        }
+    }
+
+    public function testCustomFailureResponderInvokedOnLayerOneAndLayerTwoFailuresWithDefaultFallback(): void
+    {
+        $customResponse = new Response(
+            403,
+            [
+                'Content-Type' => 'text/html; charset=utf-8',
+                'Cache-Control' => 'no-store',
+                'X-Custom-Csrf' => '1',
+            ],
+            '<h1>403 Forbidden</h1>',
+        );
+
+        /** @var list<ServerRequestInterface> $capturedRequests */
+        $capturedRequests = [];
+        $responder = new class ($customResponse, $capturedRequests) implements CsrfFailureResponderInterface {
+            /**
+             * @param list<ServerRequestInterface> $capturedRequests
+             */
+            public function __construct(
+                private readonly ResponseInterface $response,
+                public array &$capturedRequests,
+            ) {}
+
+            public function respond(ServerRequestInterface $request): ResponseInterface
+            {
+                $this->capturedRequests[] = $request;
+
+                return $this->response;
+            }
+        };
+
+        $middleware = $this->createMiddleware(failureResponder: $responder);
+        $otherToken = str_repeat('c2', 32);
+
+        $failingRequests = [
+            'layer 1 cross-site' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login',
+                ['Sec-Fetch-Site' => 'cross-site', 'Accept' => 'text/html'],
+            ))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()])
+                ->withAttribute(CsrfMiddleware::TOKEN_ATTRIBUTE, 'spoofed'),
+            'layer 1 origin null without Sec-Fetch-Site' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login',
+                ['Origin' => 'null', 'Accept' => 'text/html'],
+            ))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()]),
+            'layer 2 missing cookie' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login',
+                ['Accept' => 'text/html'],
+            ))->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()]),
+            'layer 2 missing candidate' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login',
+                ['Accept' => 'text/html'],
+            ))->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()]),
+            'layer 2 mismatched token' => (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login',
+                ['Accept' => 'text/html'],
+            ))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => $otherToken]),
+        ];
+
+        $expectedCount = 0;
+        foreach ($failingRequests as $label => $request) {
+            $handlerCalled = false;
+            $response = $middleware->process(
+                $request,
+                $this->capturingHandler(
+                    new Response(200),
+                    static function () use (&$handlerCalled): void {
+                        $handlerCalled = true;
+                    },
+                ),
+            );
+
+            $expectedCount++;
+            self::assertFalse($handlerCalled, "Handler must not run for case: {$label}");
+            self::assertSame($customResponse, $response, "Expected custom response for case: {$label}");
+            self::assertCount($expectedCount, $capturedRequests);
+            self::assertSame('/admin/login', $capturedRequests[$expectedCount - 1]->getUri()->getPath());
+            self::assertSame('text/html', $capturedRequests[$expectedCount - 1]->getHeaderLine('Accept'));
+            self::assertNull(
+                $capturedRequests[$expectedCount - 1]->getAttribute(CsrfMiddleware::TOKEN_ATTRIBUTE),
+                "Spoofed token attribute must be stripped before custom responder runs ({$label})",
+            );
+        }
+
+        // Custom responder is not invoked on safe or valid mutating requests.
+        $safeResponse = $middleware->process(
+            new ServerRequest('GET', 'https://example.com/admin/login'),
+            $this->stubHandler(new Response(200)),
+        );
+        self::assertSame(200, $safeResponse->getStatusCode());
+
+        $validPostResponse = $middleware->process(
+            (new ServerRequest(
+                'POST',
+                'https://example.com/admin/login',
+                ['Origin' => 'null', 'Sec-Fetch-Site' => 'same-origin'],
+            ))
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => self::validToken()])
+                ->withParsedBody([CsrfMiddleware::CSRF_FIELD => self::validToken()]),
+            $this->stubHandler(new Response(200)),
+        );
+        self::assertSame(200, $validPostResponse->getStatusCode());
+        self::assertCount($expectedCount, $capturedRequests);
+
+        // Default fallback (failureResponder: null) returns RFC 9457 Problem Details on Layer 1 & Layer 2.
+        $defaultMiddleware = $this->createMiddleware(failureResponder: null);
+        foreach ($failingRequests as $label => $request) {
+            $response = $defaultMiddleware->process($request, $this->stubHandler(new Response(200)));
+            $this->assertForbiddenProblemDetails($response, '/admin/login', "default fallback ({$label})");
+        }
+    }
+
     public function testOptionalPathPrefixScoping(): void
     {
         $scoped = $this->createMiddleware(pathPrefix: '/admin/login/');
@@ -783,6 +1053,7 @@ final class CsrfMiddlewareTest extends TestCase
         ?int $maxAgeSeconds = null,
         bool $enforceOriginCheck = true,
         ?string $pathPrefix = null,
+        ?CsrfFailureResponderInterface $failureResponder = null,
     ): CsrfMiddleware {
         $psr17 = new Psr17Factory();
 
@@ -797,6 +1068,7 @@ final class CsrfMiddlewareTest extends TestCase
             maxAgeSeconds: $maxAgeSeconds,
             enforceOriginCheck: $enforceOriginCheck,
             pathPrefix: $pathPrefix,
+            failureResponder: $failureResponder,
         );
     }
 
