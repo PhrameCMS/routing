@@ -10,6 +10,7 @@ use PhrameCms\Core\Contract\LogContextStoreInterface;
 use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\TaggedContainerInterface;
+use PhrameCms\Routing\Contract\NotFoundHandlerInterface;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
 use PhrameCms\Routing\Contract\RouterInterface;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
@@ -104,6 +105,7 @@ final class RoutingModule implements ModuleInterface
             HttpKernel::class,
             static function (ContainerInterface $container) use ($logHttp4xx): HttpKernel {
                 $globalMiddlewares = [];
+                $notFoundHandlers = [];
                 if ($container instanceof TaggedContainerInterface) {
                     foreach ($container->tagged(HttpKernel::MIDDLEWARE_TAG) as $middleware) {
                         if (!$middleware instanceof MiddlewareInterface) {
@@ -116,6 +118,19 @@ final class RoutingModule implements ModuleInterface
                         }
 
                         $globalMiddlewares[] = $middleware;
+                    }
+
+                    foreach ($container->tagged(NotFoundHandlerInterface::SERVICE_TAG) as $notFoundHandler) {
+                        if (!$notFoundHandler instanceof NotFoundHandlerInterface) {
+                            throw new RuntimeException(sprintf(
+                                'Service tagged "%s" must implement %s, got %s.',
+                                NotFoundHandlerInterface::SERVICE_TAG,
+                                NotFoundHandlerInterface::class,
+                                get_debug_type($notFoundHandler),
+                            ));
+                        }
+
+                        $notFoundHandlers[] = $notFoundHandler;
                     }
                 }
 
@@ -135,6 +150,7 @@ final class RoutingModule implements ModuleInterface
                     loggerFactory: $loggerFactory,
                     logContext: $logContext,
                     logHttp4xx: $logHttp4xx,
+                    notFoundHandlers: $notFoundHandlers,
                 );
             },
         );

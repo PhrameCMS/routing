@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhrameCms\Routing\Tests;
 
+use Closure;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PhrameCms\Core\Container\ContainerBuilder;
 use PhrameCms\Core\Contract\LogContextStoreInterface;
@@ -13,11 +14,14 @@ use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Logging\AmbientLogContextStore;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
+use PhrameCms\Routing\Contract\NotFoundHandlerInterface;
 use PhrameCms\Routing\Contract\RouterInterface;
 use PhrameCms\Routing\Exception\HttpException;
 use PhrameCms\Routing\Exception\MethodNotAllowedException;
+use PhrameCms\Routing\Exception\RouteNotFoundException;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Middleware\SecurityHeadersMiddleware;
 use PhrameCms\Routing\Route;
 use PhrameCms\Routing\RouteCollection;
 use PhrameCms\Routing\RouteMatch;
@@ -54,6 +58,20 @@ final class HttpKernelTest extends TestCase
         self::assertSame(ServerRequestInterface::class, $params[0]->getType()->getName());
         self::assertInstanceOf(ReflectionNamedType::class, $handle->getReturnType());
         self::assertSame(ResponseInterface::class, $handle->getReturnType()->getName());
+
+        self::assertSame('phrame.not_found_handler', NotFoundHandlerInterface::SERVICE_TAG);
+
+        $notFoundReflection = new ReflectionClass(NotFoundHandlerInterface::class);
+        $handleNotFound = $notFoundReflection->getMethod('handleNotFound');
+        $notFoundParams = $handleNotFound->getParameters();
+        self::assertCount(2, $notFoundParams);
+        self::assertInstanceOf(ReflectionNamedType::class, $notFoundParams[0]->getType());
+        self::assertSame(ServerRequestInterface::class, $notFoundParams[0]->getType()->getName());
+        self::assertInstanceOf(ReflectionNamedType::class, $notFoundParams[1]->getType());
+        self::assertSame(RouteNotFoundException::class, $notFoundParams[1]->getType()->getName());
+        self::assertInstanceOf(ReflectionNamedType::class, $handleNotFound->getReturnType());
+        self::assertSame(ResponseInterface::class, $handleNotFound->getReturnType()->getName());
+        self::assertTrue($handleNotFound->getReturnType()->allowsNull());
     }
 
     public function testEndToEndInProcessDispatchForAllStatusCodes(): void
@@ -392,7 +410,7 @@ final class HttpKernelTest extends TestCase
         self::assertNotNull($constructor);
 
         $params = $constructor->getParameters();
-        self::assertCount(7, $params);
+        self::assertCount(8, $params);
 
         self::assertSame('loggerFactory', $params[4]->getName());
         self::assertTrue($params[4]->isOptional());
@@ -413,6 +431,12 @@ final class HttpKernelTest extends TestCase
         self::assertFalse($params[6]->getDefaultValue());
         self::assertInstanceOf(ReflectionNamedType::class, $params[6]->getType());
         self::assertSame('bool', $params[6]->getType()->getName());
+
+        self::assertSame('notFoundHandlers', $params[7]->getName());
+        self::assertTrue($params[7]->isOptional());
+        self::assertSame([], $params[7]->getDefaultValue());
+        self::assertInstanceOf(ReflectionNamedType::class, $params[7]->getType());
+        self::assertSame('iterable', $params[7]->getType()->getName());
     }
 
     public function testUnhandledRuntimeExceptionLogsErrorWithAmbientContextAndReturnsProblemDetails(): void
@@ -1067,6 +1091,466 @@ final class HttpKernelTest extends TestCase
             self::assertStringNotContainsString('Authorization', $serialized);
             self::assertStringNotContainsString('Cookie', $serialized);
         }
+    }
+
+    public function testNotFoundWithoutHandlersReturnsProblemDetailsAndSkipsGlobalMiddlewares(): void
+    {
+        $psr17 = $this->psr17;
+        $globalMiddlewareCalls = 0;
+
+        $globalMiddleware = new class ($globalMiddlewareCalls) implements MiddlewareInterface {
+            public function __construct(private int &$calls) {}
+
+            public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+            {
+                $this->calls++;
+
+                return $handler->handle($request)->withHeader('X-Global', 'ran');
+            }
+        };
+
+        $kernel = new HttpKernel(
+            router: new Router(new RouteCollection()),
+            problemDetailsResponder: new ProblemDetailsResponder($psr17, $psr17),
+            globalMiddlewares: [$globalMiddleware],
+        );
+
+        $response = $kernel->handle($psr17->createServerRequest('GET', '/missing'));
+
+        self::assertSame(404, $response->getStatusCode());
+        self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
+        self::assertSame('', $response->getHeaderLine('X-Global'));
+        self::assertSame(0, $globalMiddlewareCalls);
+    }
+
+    public function testNotFoundHandlersRespectOrderFallthroughAndFallbackToProblemDetails(): void
+    {
+        $psr17 = $this->psr17;
+        /** @var list<string> $invocations */
+        $invocations = [];
+        $capturedCorrelationId = null;
+        $capturedException = null;
+
+        $skippingHandler = new class ($invocations) implements NotFoundHandlerInterface {
+            /** @param list<string> $invocations */
+            public function __construct(private array &$invocations) {}
+
+            public function handleNotFound(ServerRequestInterface $request, RouteNotFoundException $exception): ?ResponseInterface
+            {
+                $this->invocations[] = 'first';
+
+                return null;
+            }
+        };
+
+        $htmlHandler = new class ($psr17, $invocations, $capturedCorrelationId, $capturedException) implements NotFoundHandlerInterface {
+            /** @param list<string> $invocations */
+            public function __construct(
+                private readonly Psr17Factory $psr17,
+                private array &$invocations,
+                private ?string &$capturedCorrelationId,
+                private ?RouteNotFoundException &$capturedException,
+            ) {}
+
+            public function handleNotFound(ServerRequestInterface $request, RouteNotFoundException $exception): ?ResponseInterface
+            {
+                $this->invocations[] = 'second';
+                $this->capturedCorrelationId = $request->getHeaderLine(HttpKernel::CORRELATION_ID_HEADER);
+                $this->capturedException = $exception;
+
+                if (!str_contains($request->getHeaderLine('Accept'), 'text/html')) {
+                    return null;
+                }
+
+                return $this->psr17->createResponse(404)
+                    ->withHeader('Content-Type', 'text/html; charset=utf-8')
+                    ->withBody($this->psr17->createStream('<h1>Page Not Found</h1>'));
+            }
+        };
+
+        $neverReachedHandler = new class ($psr17, $invocations) implements NotFoundHandlerInterface {
+            /** @param list<string> $invocations */
+            public function __construct(
+                private readonly Psr17Factory $psr17,
+                private array &$invocations,
+            ) {}
+
+            public function handleNotFound(ServerRequestInterface $request, RouteNotFoundException $exception): ResponseInterface
+            {
+                $this->invocations[] = 'third';
+
+                return $this->psr17->createResponse(404)
+                    ->withBody($this->psr17->createStream('third'));
+            }
+        };
+
+        $globalMiddlewareCalls = 0;
+        $globalMiddleware = new class ($globalMiddlewareCalls) implements MiddlewareInterface {
+            public function __construct(private int &$calls) {}
+
+            public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+            {
+                $this->calls++;
+
+                return $handler->handle($request)->withHeader('X-Global', 'applied');
+            }
+        };
+
+        $kernel = new HttpKernel(
+            router: new Router(new RouteCollection()),
+            problemDetailsResponder: new ProblemDetailsResponder($psr17, $psr17),
+            globalMiddlewares: [$globalMiddleware],
+            notFoundHandlers: [$skippingHandler, $htmlHandler, $neverReachedHandler],
+        );
+
+        // First handler returns null -> second handler handles HTML 404 -> third handler is NOT called
+        $htmlResponse = $kernel->handle(
+            $psr17->createServerRequest('GET', '/missing-page')
+                ->withHeader('Accept', 'text/html')
+                ->withHeader('X-Correlation-Id', 'corr-html-404'),
+        );
+
+        self::assertSame(404, $htmlResponse->getStatusCode());
+        self::assertSame('text/html; charset=utf-8', $htmlResponse->getHeaderLine('Content-Type'));
+        self::assertSame('<h1>Page Not Found</h1>', (string) $htmlResponse->getBody());
+        self::assertSame('applied', $htmlResponse->getHeaderLine('X-Global'));
+        self::assertSame('corr-html-404', $htmlResponse->getHeaderLine('X-Correlation-Id'));
+        self::assertSame(['first', 'second'], $invocations);
+        self::assertSame(1, $globalMiddlewareCalls);
+        self::assertSame('corr-html-404', $capturedCorrelationId);
+        self::assertInstanceOf(RouteNotFoundException::class, $capturedException);
+        self::assertSame('GET', $capturedException->method());
+        self::assertSame('/missing-page', $capturedException->path());
+
+        // When all handlers return null -> falls through to ProblemDetailsResponder and skips global middlewares
+        $invocations = [];
+        $globalMiddlewareCalls = 0;
+        $allNullKernel = new HttpKernel(
+            router: new Router(new RouteCollection()),
+            problemDetailsResponder: new ProblemDetailsResponder($psr17, $psr17),
+            globalMiddlewares: [$globalMiddleware],
+            notFoundHandlers: [$skippingHandler, $htmlHandler],
+        );
+
+        $jsonResponse = $allNullKernel->handle(
+            $psr17->createServerRequest('GET', '/api/v1/unknown')
+                ->withHeader('Accept', 'application/json'),
+        );
+
+        self::assertSame(404, $jsonResponse->getStatusCode());
+        self::assertSame('application/problem+json', $jsonResponse->getHeaderLine('Content-Type'));
+        self::assertSame('', $jsonResponse->getHeaderLine('X-Global'));
+        self::assertSame(['first', 'second'], $invocations);
+        self::assertSame(0, $globalMiddlewareCalls);
+        $decoded = self::decodeJson((string) $jsonResponse->getBody());
+        self::assertSame(404, $decoded['status']);
+        self::assertSame('/api/v1/unknown', $decoded['instance']);
+    }
+
+    public function testNotFoundHandlerExecutesThroughGlobalMiddlewaresWithSyntheticPublicRouteAndLogging(): void
+    {
+        $psr17 = $this->psr17;
+        $logContext = new AmbientLogContextStore();
+        $loggerFactory = new RecordingLoggerChannelFactory($logContext);
+
+        $capturedRoute = null;
+        $capturedParams = null;
+
+        // Simulates BearerAuthMiddleware checking meta['public'] === true and rejecting invalid Authorization headers
+        $authLikeMiddleware = new class ($psr17, $capturedRoute, $capturedParams) implements MiddlewareInterface {
+            public function __construct(
+                private readonly Psr17Factory $psr17,
+                private mixed &$capturedRoute,
+                private mixed &$capturedParams,
+            ) {}
+
+            public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+            {
+                $this->capturedRoute = $request->getAttribute(HttpKernel::ROUTE_ATTRIBUTE);
+                $this->capturedParams = $request->getAttribute(HttpKernel::ROUTE_PARAMS_ATTRIBUTE);
+
+                $authHeader = $request->getHeaderLine('Authorization');
+                if ($authHeader !== '') {
+                    return $this->psr17->createResponse(401)
+                        ->withHeader('Content-Type', 'application/problem+json')
+                        ->withBody($this->psr17->createStream('{"status":401}'));
+                }
+
+                $route = $this->capturedRoute;
+                if (!$route instanceof Route || ($route->meta['public'] ?? null) !== true) {
+                    return $this->psr17->createResponse(401);
+                }
+
+                return $handler->handle($request);
+            }
+        };
+
+        $securityHeadersMiddleware = new SecurityHeadersMiddleware(
+            pathPrefix: '/',
+            excludePrefixes: ['/api', '/mcp', '/admin'],
+        );
+
+        $notFoundHandler = new class ($psr17) implements NotFoundHandlerInterface {
+            public function __construct(private readonly Psr17Factory $psr17) {}
+
+            public function handleNotFound(ServerRequestInterface $request, RouteNotFoundException $exception): ResponseInterface
+            {
+                return $this->psr17->createResponse(404)
+                    ->withHeader('Content-Type', 'text/html; charset=utf-8')
+                    ->withBody($this->psr17->createStream('<html>404</html>'));
+            }
+        };
+
+        $kernel = new HttpKernel(
+            router: new Router(new RouteCollection()),
+            problemDetailsResponder: new ProblemDetailsResponder($psr17, $psr17),
+            globalMiddlewares: [$securityHeadersMiddleware, $authLikeMiddleware],
+            loggerFactory: $loggerFactory,
+            logContext: $logContext,
+            logHttp4xx: true,
+            notFoundHandlers: [$notFoundHandler],
+        );
+
+        // 1. Anonymous request passes synthetic public: true route, receives security headers + correlation ID + 4xx log
+        $response = $kernel->handle(
+            $psr17->createServerRequest('GET', '/missing-page')
+                ->withHeader('X-Correlation-Id', 'corr-pub-404'),
+        );
+
+        self::assertSame(404, $response->getStatusCode());
+        self::assertSame('text/html; charset=utf-8', $response->getHeaderLine('Content-Type'));
+        self::assertSame('<html>404</html>', (string) $response->getBody());
+        self::assertSame('corr-pub-404', $response->getHeaderLine('X-Correlation-Id'));
+        self::assertSame(SecurityHeadersMiddleware::DEFAULT_CONTENT_SECURITY_POLICY, $response->getHeaderLine('Content-Security-Policy'));
+        self::assertSame('DENY', $response->getHeaderLine('X-Frame-Options'));
+        self::assertSame('nosniff', $response->getHeaderLine('X-Content-Type-Options'));
+        self::assertSame('same-origin', $response->getHeaderLine('Referrer-Policy'));
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+
+        self::assertInstanceOf(Route::class, $capturedRoute);
+        self::assertSame('phrame.not_found', $capturedRoute->name);
+        self::assertSame(['GET'], $capturedRoute->methods);
+        self::assertSame('/missing-page', $capturedRoute->path);
+        self::assertSame(['public' => true], $capturedRoute->meta);
+        self::assertSame([], $capturedParams);
+        self::assertInstanceOf(Closure::class, $capturedRoute->handler);
+        $syntheticResult = ($capturedRoute->handler)();
+        self::assertInstanceOf(ResponseInterface::class, $syntheticResult);
+        self::assertSame(404, $syntheticResult->getStatusCode());
+
+        self::assertCount(2, $loggerFactory->entries);
+        self::assertSame('info', $loggerFactory->entries[0]['level']);
+        self::assertSame('HTTP client error response.', $loggerFactory->entries[0]['message']);
+        self::assertSame([
+            'status' => 404,
+            'http_method' => 'GET',
+            'http_path' => '/missing-page',
+            'route' => null,
+        ], $loggerFactory->entries[0]['context']);
+        self::assertSame([
+            'correlation_id' => 'corr-pub-404',
+            'transport' => 'http',
+            'http_method' => 'GET',
+            'http_path' => '/missing-page',
+        ], $loggerFactory->entries[0]['ambient']);
+        self::assertSame('debug', $loggerFactory->entries[1]['level']);
+        self::assertAmbientContext([], $logContext);
+
+        // 2. Invalid Authorization header is still rejected by auth middleware on the synthetic public route
+        $loggerFactory->reset();
+        $unauthorized = $kernel->handle(
+            $psr17->createServerRequest('GET', '/missing-page')
+                ->withHeader('Authorization', 'Bearer invalid-token'),
+        );
+
+        self::assertSame(401, $unauthorized->getStatusCode());
+        self::assertNotSame('', $unauthorized->getHeaderLine('X-Correlation-Id'));
+        self::assertCount(2, $loggerFactory->entries);
+        self::assertSame('info', $loggerFactory->entries[0]['level']);
+        self::assertSame(401, $loggerFactory->entries[0]['context']['status']);
+
+        // 3. Empty URI path falls back safely to '/' while preserving non-GET method
+        $capturedRoute = null;
+        $emptyPathRequest = $psr17->createServerRequest('POST', $psr17->createUri('http://example.com'));
+        $emptyPathResponse = $kernel->handle($emptyPathRequest);
+
+        self::assertSame(404, $emptyPathResponse->getStatusCode());
+        self::assertInstanceOf(Route::class, $capturedRoute);
+        self::assertSame(['POST'], $capturedRoute->methods);
+        self::assertSame('/', $capturedRoute->path);
+
+        // 4. Blank method from a non-validating PSR-7 implementation falls back safely to 'GET'
+        $capturedRoute = null;
+        $attributes = [];
+        $blankMethodRequest = $this->createStub(ServerRequestInterface::class);
+        $blankMethodRequest->method('getHeaderLine')->willReturn('');
+        $blankMethodRequest->method('withHeader')->willReturnSelf();
+        $blankMethodRequest->method('withAttribute')->willReturnCallback(
+            static function (string $name, mixed $value) use (&$attributes, $blankMethodRequest): ServerRequestInterface {
+                $attributes[$name] = $value;
+
+                return $blankMethodRequest;
+            },
+        );
+        $blankMethodRequest->method('getAttribute')->willReturnCallback(
+            static function (string $name, mixed $default = null) use (&$attributes): mixed {
+                return $attributes[$name] ?? $default;
+            },
+        );
+        $blankMethodRequest->method('getMethod')->willReturn('   ');
+        $blankMethodRequest->method('getUri')->willReturn($psr17->createUri('http://example.com/blank-method'));
+
+        $blankMethodResponse = $kernel->handle($blankMethodRequest);
+
+        self::assertSame(404, $blankMethodResponse->getStatusCode());
+        self::assertInstanceOf(Route::class, $capturedRoute);
+        self::assertSame(['GET'], $capturedRoute->methods);
+        self::assertSame('/blank-method', $capturedRoute->path);
+    }
+
+    public function testNon404ExceptionsAndMatchedRouteExceptionsBypassNotFoundHandlers(): void
+    {
+        $psr17 = $this->psr17;
+        $notFoundCalls = 0;
+        $globalMiddlewareCalls = 0;
+
+        $notFoundHandler = new class ($psr17, $notFoundCalls) implements NotFoundHandlerInterface {
+            public function __construct(
+                private readonly Psr17Factory $psr17,
+                private int &$calls,
+            ) {}
+
+            public function handleNotFound(ServerRequestInterface $request, RouteNotFoundException $exception): ResponseInterface
+            {
+                $this->calls++;
+
+                return $this->psr17->createResponse(404)
+                    ->withHeader('Content-Type', 'text/html')
+                    ->withBody($this->psr17->createStream('custom 404'));
+            }
+        };
+
+        $globalMiddleware = new class ($globalMiddlewareCalls) implements MiddlewareInterface {
+            public function __construct(private int &$calls) {}
+
+            public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+            {
+                $this->calls++;
+
+                return $handler->handle($request);
+            }
+        };
+
+        $routes = new RouteCollection([
+            new Route(
+                name: 'articles.show',
+                methods: ['GET'],
+                path: '/articles/{id}',
+                handler: static fn(): ResponseInterface => $psr17->createResponse(200),
+            ),
+            new Route(
+                name: 'system.boom',
+                methods: ['GET'],
+                path: '/boom',
+                handler: static function (): ResponseInterface {
+                    throw new RuntimeException('Unexpected crash');
+                },
+            ),
+            new Route(
+                name: 'articles.missing_entity',
+                methods: ['GET'],
+                path: '/entity-missing',
+                handler: static function (): ResponseInterface {
+                    throw RouteNotFoundException::forRequest('GET', '/entity-missing');
+                },
+            ),
+        ]);
+
+        $kernel = new HttpKernel(
+            router: new Router($routes),
+            problemDetailsResponder: new ProblemDetailsResponder($psr17, $psr17),
+            globalMiddlewares: [$globalMiddleware],
+            notFoundHandlers: [$notFoundHandler],
+        );
+
+        // 1. 405 MethodNotAllowedException bypasses NotFoundHandlerInterface
+        $res405 = $kernel->handle($psr17->createServerRequest('DELETE', '/articles/42'));
+        self::assertSame(405, $res405->getStatusCode());
+        self::assertSame('application/problem+json', $res405->getHeaderLine('Content-Type'));
+        self::assertSame('GET', $res405->getHeaderLine('Allow'));
+        self::assertSame(0, $notFoundCalls);
+
+        // 2. 500 RuntimeException from route handler bypasses NotFoundHandlerInterface
+        $res500 = $kernel->handle($psr17->createServerRequest('GET', '/boom'));
+        self::assertSame(500, $res500->getStatusCode());
+        self::assertSame('application/problem+json', $res500->getHeaderLine('Content-Type'));
+        self::assertSame(0, $notFoundCalls);
+
+        // 3. Matched route handler throwing RouteNotFoundException does not invoke NotFoundHandlerInterface or re-run global middleware
+        $globalMiddlewareCalls = 0;
+        $resMatchedNotFound = $kernel->handle($psr17->createServerRequest('GET', '/entity-missing'));
+        self::assertSame(404, $resMatchedNotFound->getStatusCode());
+        self::assertSame('application/problem+json', $resMatchedNotFound->getHeaderLine('Content-Type'));
+        self::assertSame(0, $notFoundCalls);
+        self::assertSame(1, $globalMiddlewareCalls);
+
+        // 4. 500 RuntimeException from Router::match() bypasses NotFoundHandlerInterface
+        $failingRouter = new class implements RouterInterface {
+            public function match(string $method, string $path): RouteMatch
+            {
+                throw new RuntimeException('Router failure');
+            }
+        };
+
+        $failingKernel = new HttpKernel(
+            router: $failingRouter,
+            problemDetailsResponder: new ProblemDetailsResponder($psr17, $psr17),
+            notFoundHandlers: [$notFoundHandler],
+        );
+
+        $resRouter500 = $failingKernel->handle($psr17->createServerRequest('GET', '/anything'));
+        self::assertSame(500, $resRouter500->getStatusCode());
+        self::assertSame('application/problem+json', $resRouter500->getHeaderLine('Content-Type'));
+        self::assertSame(0, $notFoundCalls);
+    }
+
+    public function testExceptionThrownInsideNotFoundHandlerIsCaughtAsProblemDetails500(): void
+    {
+        $psr17 = $this->psr17;
+        $logContext = new AmbientLogContextStore();
+        $loggerFactory = new RecordingLoggerChannelFactory($logContext);
+        $handlerFailure = new RuntimeException('Template rendering failed');
+
+        $throwingHandler = new class ($handlerFailure) implements NotFoundHandlerInterface {
+            public function __construct(private readonly RuntimeException $exception) {}
+
+            public function handleNotFound(ServerRequestInterface $request, RouteNotFoundException $exception): ?ResponseInterface
+            {
+                throw $this->exception;
+            }
+        };
+
+        $kernel = new HttpKernel(
+            router: new Router(new RouteCollection()),
+            problemDetailsResponder: new ProblemDetailsResponder($psr17, $psr17, debug: false),
+            loggerFactory: $loggerFactory,
+            logContext: $logContext,
+            notFoundHandlers: [$throwingHandler],
+        );
+
+        $response = $kernel->handle(
+            $psr17->createServerRequest('GET', '/broken-404')
+                ->withHeader('X-Correlation-Id', 'corr-broken-404'),
+        );
+
+        self::assertSame(500, $response->getStatusCode());
+        self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
+        self::assertSame('corr-broken-404', $response->getHeaderLine('X-Correlation-Id'));
+        self::assertCount(2, $loggerFactory->entries);
+        self::assertSame('error', $loggerFactory->entries[0]['level']);
+        self::assertSame($handlerFailure, $loggerFactory->entries[0]['context']['exception']);
+        self::assertNull($loggerFactory->entries[0]['context']['route']);
+        self::assertAmbientContext([], $logContext);
     }
 
     /**

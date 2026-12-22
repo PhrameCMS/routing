@@ -7,7 +7,9 @@ namespace PhrameCms\Routing;
 use Closure;
 use PhrameCms\Core\Contract\LogContextStoreInterface;
 use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
+use PhrameCms\Routing\Contract\NotFoundHandlerInterface;
 use PhrameCms\Routing\Contract\RouterInterface;
+use PhrameCms\Routing\Exception\RouteNotFoundException;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
 use PhrameCms\Routing\Middleware\MiddlewarePipeline;
 use Psr\Container\ContainerInterface;
@@ -27,12 +29,17 @@ final class HttpKernel implements RequestHandlerInterface
     public const string CORRELATION_ID_HEADER = 'X-Correlation-Id';
     public const string MIDDLEWARE_TAG = 'phrame.http_middleware';
     public const string LOG_CHANNEL = 'routing';
+    private const string NOT_FOUND_ROUTE_NAME = 'phrame.not_found';
 
     /** @var list<MiddlewareInterface> */
     private readonly array $globalMiddlewares;
 
+    /** @var list<NotFoundHandlerInterface> */
+    private readonly array $notFoundHandlers;
+
     /**
      * @param iterable<MiddlewareInterface> $globalMiddlewares
+     * @param iterable<NotFoundHandlerInterface> $notFoundHandlers
      */
     public function __construct(
         private readonly RouterInterface $router,
@@ -42,12 +49,19 @@ final class HttpKernel implements RequestHandlerInterface
         private readonly ?LoggerChannelFactoryInterface $loggerFactory = null,
         private readonly ?LogContextStoreInterface $logContext = null,
         private readonly bool $logHttp4xx = false,
+        iterable $notFoundHandlers = [],
     ) {
         $normalized = [];
         foreach ($globalMiddlewares as $middleware) {
             $normalized[] = $middleware;
         }
         $this->globalMiddlewares = $normalized;
+
+        $normalizedNotFoundHandlers = [];
+        foreach ($notFoundHandlers as $notFoundHandler) {
+            $normalizedNotFoundHandlers[] = $notFoundHandler;
+        }
+        $this->notFoundHandlers = $normalizedNotFoundHandlers;
     }
 
     public function handle(ServerRequestInterface $request): ResponseInterface
@@ -90,21 +104,26 @@ final class HttpKernel implements RequestHandlerInterface
         $logger = $this->routingLogger();
 
         try {
-            $match = $this->router->match($method, $path);
-            $routeName = $match->route->name;
-            $this->logContext?->set('route', $routeName);
+            $matchOrResponse = $this->matchOrHandleNotFound($request, $method, $path);
 
-            $request = $request
-                ->withAttribute(self::ROUTE_ATTRIBUTE, $match->route)
-                ->withAttribute(self::ROUTE_PARAMS_ATTRIBUTE, $match->params);
+            if ($matchOrResponse instanceof ResponseInterface) {
+                $response = $matchOrResponse;
+            } else {
+                $routeName = $matchOrResponse->route->name;
+                $this->logContext?->set('route', $routeName);
 
-            $pipeline = new MiddlewarePipeline(
-                handler: $this->resolveRouteHandler($match->route),
-                globalMiddlewares: $this->globalMiddlewares,
-                routeMiddlewares: $this->resolveRouteMiddlewares($match->route),
-            );
+                $request = $request
+                    ->withAttribute(self::ROUTE_ATTRIBUTE, $matchOrResponse->route)
+                    ->withAttribute(self::ROUTE_PARAMS_ATTRIBUTE, $matchOrResponse->params);
 
-            $response = $pipeline->handle($request);
+                $pipeline = new MiddlewarePipeline(
+                    handler: $this->resolveRouteHandler($matchOrResponse->route),
+                    globalMiddlewares: $this->globalMiddlewares,
+                    routeMiddlewares: $this->resolveRouteMiddlewares($matchOrResponse->route),
+                );
+
+                $response = $pipeline->handle($request);
+            }
         } catch (Throwable $exception) {
             $response = $this->problemDetailsResponder->respond($exception, $request);
             $status = $response->getStatusCode();
@@ -161,6 +180,74 @@ final class HttpKernel implements RequestHandlerInterface
         }
 
         return $response;
+    }
+
+    private function matchOrHandleNotFound(
+        ServerRequestInterface $request,
+        string $method,
+        string $path,
+    ): RouteMatch|ResponseInterface {
+        try {
+            return $this->router->match($method, $path);
+        } catch (RouteNotFoundException $exception) {
+            $notFoundResponse = $this->handleRouteNotFound($request, $method, $path, $exception);
+            if ($notFoundResponse !== null) {
+                return $notFoundResponse;
+            }
+
+            throw $exception;
+        }
+    }
+
+    private function handleRouteNotFound(
+        ServerRequestInterface $request,
+        string $method,
+        string $path,
+        RouteNotFoundException $exception,
+    ): ?ResponseInterface {
+        $notFoundResponse = null;
+
+        foreach ($this->notFoundHandlers as $notFoundHandler) {
+            $candidate = $notFoundHandler->handleNotFound($request, $exception);
+            if ($candidate !== null) {
+                $notFoundResponse = $candidate;
+                break;
+            }
+        }
+
+        if ($notFoundResponse === null) {
+            return null;
+        }
+
+        $syntheticRoute = new Route(
+            name: self::NOT_FOUND_ROUTE_NAME,
+            methods: [trim($method) !== '' ? $method : 'GET'],
+            path: $path !== '' ? $path : '/',
+            handler: static fn(): ResponseInterface => $notFoundResponse,
+            meta: ['public' => true],
+        );
+
+        $notFoundRequest = $request
+            ->withAttribute(self::ROUTE_ATTRIBUTE, $syntheticRoute)
+            ->withAttribute(self::ROUTE_PARAMS_ATTRIBUTE, []);
+
+        $terminalHandler = new class ($notFoundResponse) implements RequestHandlerInterface {
+            public function __construct(
+                private readonly ResponseInterface $response,
+            ) {}
+
+            public function handle(ServerRequestInterface $request): ResponseInterface
+            {
+                return $this->response;
+            }
+        };
+
+        $pipeline = new MiddlewarePipeline(
+            handler: $terminalHandler,
+            globalMiddlewares: $this->globalMiddlewares,
+        );
+
+        return $pipeline->handle($notFoundRequest);
     }
 
     private function routingLogger(): ?LoggerInterface
