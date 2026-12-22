@@ -14,6 +14,7 @@ use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Kernel;
 use PhrameCms\Routing\Contract\CsrfFailureResponderInterface;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
+use PhrameCms\Routing\Http\ProblemType;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Middleware\CsrfMiddleware;
 use PhrameCms\Routing\Route;
@@ -1078,9 +1079,12 @@ final class CsrfMiddlewareTest extends TestCase
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'), "Expected problem+json for {$context}");
         self::assertSame(CsrfMiddleware::CACHE_CONTROL_NO_STORE, $response->getHeaderLine('Cache-Control'), "Expected no-store for {$context}");
 
+        self::assertSame(ProblemType::FORBIDDEN, CsrfMiddleware::FORBIDDEN_TYPE);
+        self::assertSame('https://phramecms.org/problems/forbidden', CsrfMiddleware::FORBIDDEN_TYPE);
+
         $decoded = json_decode((string) $response->getBody(), true, 512, JSON_THROW_ON_ERROR);
         $expected = [
-            'type' => CsrfMiddleware::FORBIDDEN_TYPE,
+            'type' => 'https://phramecms.org/problems/forbidden',
             'title' => 'Forbidden',
             'status' => 403,
             'detail' => 'Invalid or missing CSRF token.',

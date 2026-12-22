@@ -60,7 +60,7 @@ final class ProblemDetailsResponderTest extends TestCase
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
 
         $payload = self::decodeJson((string) $response->getBody());
-        self::assertSame('https://phramecms.dev/problems/not-found', $payload['type']);
+        self::assertSame('https://phramecms.org/problems/not-found', $payload['type']);
         self::assertSame('Not Found', $payload['title']);
         self::assertSame(404, $payload['status']);
         self::assertSame('No route found for "GET /api/v1/missing".', $payload['detail']);
@@ -82,7 +82,7 @@ final class ProblemDetailsResponderTest extends TestCase
         self::assertSame('GET, POST', $response->getHeaderLine('Allow'));
 
         $payload = self::decodeJson((string) $response->getBody());
-        self::assertSame('https://phramecms.dev/problems/method-not-allowed', $payload['type']);
+        self::assertSame('https://phramecms.org/problems/method-not-allowed', $payload['type']);
         self::assertSame('Method Not Allowed', $payload['title']);
         self::assertSame(405, $payload['status']);
         self::assertSame(['GET', 'POST'], $payload['allowed_methods']);
@@ -106,7 +106,7 @@ final class ProblemDetailsResponderTest extends TestCase
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
 
         $payload = self::decodeJson((string) $response->getBody());
-        self::assertSame('https://phramecms.dev/problems/validation-error', $payload['type']);
+        self::assertSame('https://phramecms.org/problems/validation-error', $payload['type']);
         self::assertSame('Unprocessable Content', $payload['title']);
         self::assertSame(422, $payload['status']);
         self::assertSame([
@@ -133,7 +133,7 @@ final class ProblemDetailsResponderTest extends TestCase
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
 
         $payload = self::decodeJson((string) $response->getBody());
-        self::assertSame('https://phramecms.dev/problems/forbidden', $payload['type']);
+        self::assertSame('https://phramecms.org/problems/forbidden', $payload['type']);
         self::assertSame('Forbidden', $payload['title']);
         self::assertSame(403, $payload['status']);
         self::assertIsString($payload['detail']);
@@ -189,7 +189,7 @@ final class ProblemDetailsResponderTest extends TestCase
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
 
         $payload = self::decodeJson((string) $response->getBody());
-        self::assertSame('https://phramecms.dev/problems/internal-server-error', $payload['type']);
+        self::assertSame('https://phramecms.org/problems/internal-server-error', $payload['type']);
         self::assertSame('Internal Server Error', $payload['title']);
         self::assertSame(500, $payload['status']);
         self::assertSame('An internal server error occurred.', $payload['detail']);

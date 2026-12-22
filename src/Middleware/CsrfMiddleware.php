@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use PhrameCms\Routing\Contract\CsrfFailureResponderInterface;
 use PhrameCms\Routing\Http\ProblemDetails;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
+use PhrameCms\Routing\Http\ProblemType;
 use PhrameCms\Routing\Http\RequestHelper;
 use PhrameCms\Routing\Internal\PathNormalizer;
 use Psr\Http\Message\ResponseFactoryInterface;
@@ -30,7 +31,7 @@ final readonly class CsrfMiddleware implements MiddlewareInterface
     public const string DEFAULT_SAME_SITE = 'Lax';
     public const string CSRF_FIELD = '_csrf';
     public const string CSRF_HEADER = 'X-CSRF-Token';
-    public const string FORBIDDEN_TYPE = 'https://phramecms.dev/problems/forbidden';
+    public const string FORBIDDEN_TYPE = ProblemType::FORBIDDEN;
     public const string CACHE_CONTROL_NO_STORE = 'no-store';
 
     private const string TOKEN_PATTERN = '/\A[a-f0-9]{64}\z/';

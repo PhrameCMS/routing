@@ -25,7 +25,7 @@ composer require phramecms/routing
   - `SecurityHeadersMiddleware`: Prefix-scoped HTTP security headers (`Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`) and HTML/asset `Cache-Control` policies.
   - `SafeUrlValidator`: Same-origin relative path and HTTP(S) URL validation blocking unsafe schemes, protocol-relative open redirects, and ASCII control characters.
   - `RequestHelper`: Shared form-body parsing, route-parameter extraction, truthy flag normalization, and `ValidationException` message formatting helpers.
-- **Structured Error Handling**: Consistent **RFC 9457 Problem Details** (`application/problem+json`) responses (`ProblemDetails`, `ProblemDetailsResponder`) for validation errors, auth failures, 404/405 responses, and unhandled exceptions — giving API consumers and AI agents predictable, machine-readable diagnostics.
+- **Structured Error Handling**: Consistent **RFC 9457 Problem Details** (`application/problem+json`) responses (`ProblemDetails`, `ProblemType`, `ProblemDetailsResponder`) for validation errors, auth failures, 404/405 responses, and unhandled exceptions — giving API consumers and AI agents predictable, machine-readable diagnostics.
 - **HTTP Kernel Entrypoint**: Clean request-to-response dispatch (`HttpKernel`, wired via `RoutingModule`) decoupled from web SAPI globals so routes can be tested in-process without a web server.
 
 ## Explicitly Out of Scope

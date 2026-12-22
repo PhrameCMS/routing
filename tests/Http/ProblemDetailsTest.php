@@ -6,13 +6,14 @@ namespace PhrameCms\Routing\Tests\Http;
 
 use PHPUnit\Framework\TestCase;
 use PhrameCms\Routing\Http\ProblemDetails;
+use PhrameCms\Routing\Http\ProblemType;
 
 final class ProblemDetailsTest extends TestCase
 {
     public function testToArrayEmitsMinimalRfc9457PayloadWithoutOptionalFields(): void
     {
         $problem = new ProblemDetails(
-            type: 'about:blank',
+            type: ProblemType::ABOUT_BLANK,
             title: 'Not Found',
             status: 404,
         );
@@ -30,7 +31,7 @@ final class ProblemDetailsTest extends TestCase
     public function testToArrayIncludesDetailInstanceAndCustomExtensions(): void
     {
         $problem = new ProblemDetails(
-            type: 'https://phramecms.dev/problems/validation-error',
+            type: ProblemType::VALIDATION_ERROR,
             title: 'Unprocessable Content',
             status: 422,
             detail: 'Request payload failed schema validation.',
@@ -44,7 +45,7 @@ final class ProblemDetailsTest extends TestCase
         );
 
         self::assertSame([
-            'type' => 'https://phramecms.dev/problems/validation-error',
+            'type' => 'https://phramecms.org/problems/validation-error',
             'title' => 'Unprocessable Content',
             'status' => 422,
             'detail' => 'Request payload failed schema validation.',
@@ -59,7 +60,7 @@ final class ProblemDetailsTest extends TestCase
     public function testExtensionsCannotOverwriteReservedRfc9457Members(): void
     {
         $problem = new ProblemDetails(
-            type: 'https://phramecms.dev/problems/forbidden',
+            type: ProblemType::FORBIDDEN,
             title: 'Forbidden',
             status: 403,
             detail: 'Missing permission.',
@@ -75,7 +76,7 @@ final class ProblemDetailsTest extends TestCase
         );
 
         self::assertSame([
-            'type' => 'https://phramecms.dev/problems/forbidden',
+            'type' => 'https://phramecms.org/problems/forbidden',
             'title' => 'Forbidden',
             'status' => 403,
             'detail' => 'Missing permission.',

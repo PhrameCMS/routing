@@ -33,7 +33,7 @@ final class ProblemDetailsResponder
         if ($exception instanceof RouteNotFoundException) {
             $headers = $exception->headers();
             $problem = new ProblemDetails(
-                type: 'https://phramecms.dev/problems/not-found',
+                type: ProblemType::NOT_FOUND,
                 title: 'Not Found',
                 status: 404,
                 detail: $exception->getMessage() !== '' ? $exception->getMessage() : 'Route not found.',
@@ -42,7 +42,7 @@ final class ProblemDetailsResponder
         } elseif ($exception instanceof MethodNotAllowedException) {
             $headers = $exception->headers();
             $problem = new ProblemDetails(
-                type: 'https://phramecms.dev/problems/method-not-allowed',
+                type: ProblemType::METHOD_NOT_ALLOWED,
                 title: 'Method Not Allowed',
                 status: 405,
                 detail: $exception->getMessage() !== '' ? $exception->getMessage() : 'Method not allowed.',
@@ -54,7 +54,7 @@ final class ProblemDetailsResponder
             $normalizedStatus = ($status >= 100 && $status <= 599) ? $status : 500;
             $headers = $exception->headers();
             $problem = new ProblemDetails(
-                type: 'about:blank',
+                type: ProblemType::ABOUT_BLANK,
                 title: self::reasonPhrase($normalizedStatus),
                 status: $normalizedStatus,
                 detail: $exception->getMessage() !== '' ? $exception->getMessage() : null,
@@ -63,7 +63,7 @@ final class ProblemDetailsResponder
         } elseif ($exception instanceof ValidationException) {
             $validationResult = $exception->validationResult();
             $problem = new ProblemDetails(
-                type: 'https://phramecms.dev/problems/validation-error',
+                type: ProblemType::VALIDATION_ERROR,
                 title: 'Unprocessable Content',
                 status: 422,
                 detail: $exception->getMessage() !== '' ? $exception->getMessage() : 'Validation failed.',
@@ -75,7 +75,7 @@ final class ProblemDetailsResponder
             );
         } elseif ($exception instanceof AuthorizationException) {
             $problem = new ProblemDetails(
-                type: 'https://phramecms.dev/problems/forbidden',
+                type: ProblemType::FORBIDDEN,
                 title: 'Forbidden',
                 status: 403,
                 detail: $exception->getMessage() !== '' ? $exception->getMessage() : 'Forbidden.',
@@ -96,7 +96,7 @@ final class ProblemDetailsResponder
             }
 
             $problem = new ProblemDetails(
-                type: 'https://phramecms.dev/problems/internal-server-error',
+                type: ProblemType::INTERNAL_SERVER_ERROR,
                 title: 'Internal Server Error',
                 status: 500,
                 detail: $detail,
