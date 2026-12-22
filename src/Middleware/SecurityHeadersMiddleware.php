@@ -27,6 +27,12 @@ final readonly class SecurityHeadersMiddleware implements MiddlewareInterface
     private string $pathPrefix;
     private ?string $assetsPrefix;
 
+    /** @var list<string> */
+    private array $excludePrefixes;
+
+    /**
+     * @param list<string> $excludePrefixes
+     */
     public function __construct(
         string $pathPrefix = '/',
         ?string $assetsPrefix = null,
@@ -36,6 +42,7 @@ final readonly class SecurityHeadersMiddleware implements MiddlewareInterface
         private string $referrerPolicy = self::DEFAULT_REFERRER_POLICY,
         private ?string $htmlCacheControl = self::DEFAULT_HTML_CACHE_CONTROL,
         private string $assetCacheControl = self::DEFAULT_ASSET_CACHE_CONTROL,
+        array $excludePrefixes = [],
     ) {
         if (!str_starts_with($pathPrefix, '/')) {
             throw new InvalidArgumentException('Path prefix must start with "/".');
@@ -45,8 +52,18 @@ final readonly class SecurityHeadersMiddleware implements MiddlewareInterface
             throw new InvalidArgumentException('Assets prefix must start with "/".');
         }
 
+        $normalizedExcludePrefixes = [];
+        foreach ($excludePrefixes as $excludePrefix) {
+            if (!str_starts_with($excludePrefix, '/')) {
+                throw new InvalidArgumentException('Exclude prefix must start with "/".');
+            }
+
+            $normalizedExcludePrefixes[] = PathNormalizer::normalize($excludePrefix);
+        }
+
         $this->pathPrefix = PathNormalizer::normalize($pathPrefix);
         $this->assetsPrefix = $assetsPrefix === null ? null : PathNormalizer::normalize($assetsPrefix);
+        $this->excludePrefixes = $normalizedExcludePrefixes;
     }
 
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
@@ -58,12 +75,21 @@ final readonly class SecurityHeadersMiddleware implements MiddlewareInterface
             return $response;
         }
 
+        foreach ($this->excludePrefixes as $excludePrefix) {
+            if (PathNormalizer::matchesPrefix($normalizedPath, $excludePrefix)) {
+                return $response;
+            }
+        }
+
         $referrerPolicy = strtolower(trim($response->getHeaderLine('Referrer-Policy'))) === 'no-referrer'
             ? 'no-referrer'
             : $this->referrerPolicy;
 
+        if (!$response->hasHeader('Content-Security-Policy')) {
+            $response = $response->withHeader('Content-Security-Policy', $this->contentSecurityPolicy);
+        }
+
         $response = $response
-            ->withHeader('Content-Security-Policy', $this->contentSecurityPolicy)
             ->withHeader('X-Frame-Options', $this->xFrameOptions)
             ->withHeader('X-Content-Type-Options', $this->xContentTypeOptions)
             ->withHeader('Referrer-Policy', $referrerPolicy);

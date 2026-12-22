@@ -312,6 +312,149 @@ final class SecurityHeadersMiddlewareTest extends TestCase
         self::assertSame('public, max-age=86400, immutable', $assetResponse->getHeaderLine('Cache-Control'));
     }
 
+    public function testPreservesExistingContentSecurityPolicyHeaderFromDownstreamResponder(): void
+    {
+        $svgCsp = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+        // Public site mount on "/" with theme assets prefix preserves sandboxed SVG CSP.
+        $themeMiddleware = new SecurityHeadersMiddleware(
+            pathPrefix: '/',
+            assetsPrefix: '/theme/assets',
+        );
+        $themeSvgResponse = $themeMiddleware->process(
+            new ServerRequest('GET', '/theme/assets/favicon.svg'),
+            $this->stubHandler(new Response(200, [
+                'Content-Type' => 'image/svg+xml',
+                'Content-Security-Policy' => $svgCsp,
+                'Cache-Control' => 'public, max-age=86400',
+            ], '<svg/>')),
+        );
+        self::assertSame($svgCsp, $themeSvgResponse->getHeaderLine('Content-Security-Policy'));
+        self::assertSame(SecurityHeadersMiddleware::DEFAULT_X_FRAME_OPTIONS, $themeSvgResponse->getHeaderLine('X-Frame-Options'));
+        self::assertSame(SecurityHeadersMiddleware::DEFAULT_X_CONTENT_TYPE_OPTIONS, $themeSvgResponse->getHeaderLine('X-Content-Type-Options'));
+        self::assertSame(SecurityHeadersMiddleware::DEFAULT_REFERRER_POLICY, $themeSvgResponse->getHeaderLine('Referrer-Policy'));
+        self::assertSame('public, max-age=86400', $themeSvgResponse->getHeaderLine('Cache-Control'));
+
+        // Admin prefix mount (mirroring AdminSecurityHeadersMiddleware) preserves sandboxed SVG CSP.
+        $adminMiddleware = new SecurityHeadersMiddleware(
+            pathPrefix: '/admin',
+            assetsPrefix: '/admin/assets/',
+        );
+        foreach (['/admin/assets/favicon.svg', '/admin/assets/logo.svg'] as $adminSvgPath) {
+            $adminSvgResponse = $adminMiddleware->process(
+                new ServerRequest('GET', $adminSvgPath),
+                $this->stubHandler(new Response(200, [
+                    'Content-Type' => 'image/svg+xml',
+                    'content-security-policy' => $svgCsp,
+                ], '<svg/>')),
+            );
+            self::assertSame($svgCsp, $adminSvgResponse->getHeaderLine('Content-Security-Policy'));
+            self::assertSame(SecurityHeadersMiddleware::DEFAULT_X_FRAME_OPTIONS, $adminSvgResponse->getHeaderLine('X-Frame-Options'));
+            self::assertSame(SecurityHeadersMiddleware::DEFAULT_X_CONTENT_TYPE_OPTIONS, $adminSvgResponse->getHeaderLine('X-Content-Type-Options'));
+            self::assertSame(SecurityHeadersMiddleware::DEFAULT_REFERRER_POLICY, $adminSvgResponse->getHeaderLine('Referrer-Policy'));
+            self::assertSame(SecurityHeadersMiddleware::DEFAULT_ASSET_CACHE_CONTROL, $adminSvgResponse->getHeaderLine('Cache-Control'));
+        }
+
+        // Responses without an existing Content-Security-Policy still receive the configured default.
+        $htmlResponse = $themeMiddleware->process(
+            new ServerRequest('GET', '/posts/hello'),
+            $this->stubHandler(new Response(200, ['Content-Type' => 'text/html; charset=utf-8'])),
+        );
+        self::assertSame(
+            SecurityHeadersMiddleware::DEFAULT_CONTENT_SECURITY_POLICY,
+            $htmlResponse->getHeaderLine('Content-Security-Policy'),
+        );
+    }
+
+    public function testExcludePrefixesSkipsHeaderInjectionOnMatchingPathsAndPreservesNonExcludedDefaultBehavior(): void
+    {
+        $middleware = new SecurityHeadersMiddleware(
+            pathPrefix: '/',
+            assetsPrefix: '/theme/assets',
+            excludePrefixes: ['//api///', '/mcp/', '/admin'],
+        );
+
+        foreach (['/api', '/api/', '/api/v1/content', '/mcp', '/mcp/rpc', '/admin', '/admin/assets/favicon.svg'] as $excludedPath) {
+            $originalResponse = new Response(200, ['Content-Type' => 'application/json'], '{}');
+            $response = $middleware->process(
+                new ServerRequest('GET', $excludedPath),
+                $this->stubHandler($originalResponse),
+            );
+
+            self::assertSame($originalResponse, $response, "Expected unchanged response on {$excludedPath}");
+            self::assertFalse($response->hasHeader('Content-Security-Policy'), "Unexpected CSP on {$excludedPath}");
+            self::assertFalse($response->hasHeader('X-Frame-Options'), "Unexpected X-Frame-Options on {$excludedPath}");
+            self::assertFalse($response->hasHeader('X-Content-Type-Options'), "Unexpected X-Content-Type-Options on {$excludedPath}");
+            self::assertFalse($response->hasHeader('Referrer-Policy'), "Unexpected Referrer-Policy on {$excludedPath}");
+            self::assertFalse($response->hasHeader('Cache-Control'), "Unexpected Cache-Control on {$excludedPath}");
+        }
+
+        // Unnormalized raw request paths matching normalized excludePrefixes are also excluded.
+        foreach (['api/v1/content', '//api/v1/content', 'mcp', '//mcp/rpc/'] as $rawExcludedPath) {
+            $originalResponse = new Response(200, ['Content-Type' => 'application/json'], '{}');
+            $response = $middleware->process(
+                $this->requestWithRawPath('GET', $rawExcludedPath),
+                $this->stubHandler($originalResponse),
+            );
+
+            self::assertSame($originalResponse, $response, "Expected unchanged response on raw path {$rawExcludedPath}");
+        }
+
+        // Non-excluded paths — including segment-boundary collision paths — still receive headers.
+        foreach (['/', '/posts/hello', '/api-docs', '/api-docs/v1', '/mcp-status', '/administrator'] as $includedPath) {
+            $response = $middleware->process(
+                new ServerRequest('GET', $includedPath),
+                $this->stubHandler(new Response(200, ['Content-Type' => 'text/html'])),
+            );
+
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_CONTENT_SECURITY_POLICY,
+                $response->getHeaderLine('Content-Security-Policy'),
+                "Missing CSP on {$includedPath}",
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_X_FRAME_OPTIONS,
+                $response->getHeaderLine('X-Frame-Options'),
+                "Missing X-Frame-Options on {$includedPath}",
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_X_CONTENT_TYPE_OPTIONS,
+                $response->getHeaderLine('X-Content-Type-Options'),
+                "Missing X-Content-Type-Options on {$includedPath}",
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_REFERRER_POLICY,
+                $response->getHeaderLine('Referrer-Policy'),
+                "Missing Referrer-Policy on {$includedPath}",
+            );
+            self::assertSame(
+                SecurityHeadersMiddleware::DEFAULT_HTML_CACHE_CONTROL,
+                $response->getHeaderLine('Cache-Control'),
+                "Missing Cache-Control on {$includedPath}",
+            );
+        }
+
+        // Root excludePrefix ("///") normalizes to "/" and excludes all paths.
+        $excludeAllMiddleware = new SecurityHeadersMiddleware(excludePrefixes: ['///']);
+        $originalRootResponse = new Response(200);
+        self::assertSame(
+            $originalRootResponse,
+            $excludeAllMiddleware->process(new ServerRequest('GET', '/about'), $this->stubHandler($originalRootResponse)),
+        );
+    }
+
+    public function testRejectsEmptyOrRelativeExcludePrefix(): void
+    {
+        foreach ([[''], ['api'], ['relative/path'], ['/api', 'mcp']] as $invalidExcludePrefixes) {
+            try {
+                new SecurityHeadersMiddleware(pathPrefix: '/', excludePrefixes: $invalidExcludePrefixes);
+                self::fail('Expected InvalidArgumentException for invalid excludePrefixes.');
+            } catch (InvalidArgumentException $exception) {
+                self::assertSame('Exclude prefix must start with "/".', $exception->getMessage());
+            }
+        }
+    }
+
     public function testRejectsEmptyOrRelativePathPrefix(): void
     {
         foreach (['', 'admin', 'relative/path'] as $invalidPathPrefix) {
