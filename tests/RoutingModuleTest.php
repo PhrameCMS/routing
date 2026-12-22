@@ -12,10 +12,13 @@ use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Kernel;
+use PhrameCms\Routing\Contract\NotFoundHandlerInterface;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
 use PhrameCms\Routing\Contract\RouterInterface;
+use PhrameCms\Routing\Exception\RouteNotFoundException;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Middleware\SecurityHeadersMiddleware;
 use PhrameCms\Routing\Route;
 use PhrameCms\Routing\RouteCollection;
 use PhrameCms\Routing\RoutingModule;
@@ -457,6 +460,149 @@ final class RoutingModuleTest extends TestCase
         } catch (ContainerException $e) {
             self::assertInstanceOf(RuntimeException::class, $e->getPrevious());
             self::assertStringContainsString(LogContextStoreInterface::class, $e->getPrevious()->getMessage());
+        }
+    }
+
+    public function testDiscoversTaggedNotFoundHandlersInDescendingPriorityOrderWithFifoTies(): void
+    {
+        $psr17 = new Psr17Factory();
+        /** @var list<string> $calls */
+        $calls = [];
+
+        $makeHandler = static function (string $label, ?string $matchPath = null) use ($psr17, &$calls): NotFoundHandlerInterface {
+            return new class ($psr17, $calls, $label, $matchPath) implements NotFoundHandlerInterface {
+                /** @param list<string> $calls */
+                public function __construct(
+                    private readonly Psr17Factory $psr17,
+                    private array &$calls,
+                    private readonly string $label,
+                    private readonly ?string $matchPath,
+                ) {}
+
+                public function handleNotFound(ServerRequestInterface $request, RouteNotFoundException $exception): ?ResponseInterface
+                {
+                    $this->calls[] = $this->label;
+
+                    if ($this->matchPath !== null && $request->getUri()->getPath() === $this->matchPath) {
+                        return $this->psr17->createResponse(404)
+                            ->withHeader('Content-Type', 'text/html; charset=utf-8')
+                            ->withHeader('X-Handled-By', $this->label)
+                            ->withBody($this->psr17->createStream('<h1>404 from ' . $this->label . '</h1>'));
+                    }
+
+                    return null;
+                }
+            };
+        };
+
+        $lowHandler = $makeHandler('low');
+        $highFirstHandler = $makeHandler('high_first');
+        $highSecondHandler = $makeHandler('high_second', '/missing-page');
+        $midHandler = $makeHandler('mid', '/missing-page');
+
+        $siteModule = new class ($lowHandler, $highFirstHandler, $highSecondHandler, $midHandler) implements ModuleInterface {
+            public function __construct(
+                private readonly NotFoundHandlerInterface $lowHandler,
+                private readonly NotFoundHandlerInterface $highFirstHandler,
+                private readonly NotFoundHandlerInterface $highSecondHandler,
+                private readonly NotFoundHandlerInterface $midHandler,
+            ) {}
+
+            public function name(): string
+            {
+                return 'test.site_not_found';
+            }
+
+            public function dependencies(): array
+            {
+                return [RoutingModule::NAME];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton('nf.low', fn(): NotFoundHandlerInterface => $this->lowHandler);
+                $builder->tag('nf.low', NotFoundHandlerInterface::SERVICE_TAG, priority: 10);
+
+                $builder->singleton('nf.high_first', fn(): NotFoundHandlerInterface => $this->highFirstHandler);
+                $builder->tag('nf.high_first', NotFoundHandlerInterface::SERVICE_TAG, priority: 100);
+
+                $builder->singleton('nf.high_second', fn(): NotFoundHandlerInterface => $this->highSecondHandler);
+                $builder->tag('nf.high_second', NotFoundHandlerInterface::SERVICE_TAG, priority: 100);
+
+                $builder->singleton('nf.mid', fn(): NotFoundHandlerInterface => $this->midHandler);
+                $builder->tag('nf.mid', NotFoundHandlerInterface::SERVICE_TAG, priority: 50);
+
+                $builder->singleton(
+                    'mw.security_headers',
+                    static fn(): MiddlewareInterface => new SecurityHeadersMiddleware(
+                        pathPrefix: '/',
+                        excludePrefixes: ['/api', '/mcp', '/admin'],
+                    ),
+                );
+                $builder->tag('mw.security_headers', HttpKernel::MIDDLEWARE_TAG, priority: 190);
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $kernel = new Kernel([new RoutingModule(), $siteModule]);
+        $kernel->boot();
+
+        $httpKernel = $kernel->container()->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+
+        // 1. All handlers return null for /api/v1/unknown -> strict priority + FIFO tie order, RFC 9457 fallback
+        $jsonResponse = $httpKernel->handle($psr17->createServerRequest('GET', '/api/v1/unknown'));
+        self::assertSame(404, $jsonResponse->getStatusCode());
+        self::assertSame('application/problem+json', $jsonResponse->getHeaderLine('Content-Type'));
+        self::assertSame('', $jsonResponse->getHeaderLine('X-Frame-Options'));
+        self::assertSame(['high_first', 'high_second', 'mid', 'low'], $calls);
+
+        // 2. high_second handles /missing-page -> mid and low are not invoked, global SecurityHeadersMiddleware applies
+        $calls = [];
+        $htmlResponse = $httpKernel->handle($psr17->createServerRequest('GET', '/missing-page'));
+        self::assertSame(404, $htmlResponse->getStatusCode());
+        self::assertSame('text/html; charset=utf-8', $htmlResponse->getHeaderLine('Content-Type'));
+        self::assertSame('high_second', $htmlResponse->getHeaderLine('X-Handled-By'));
+        self::assertSame('<h1>404 from high_second</h1>', (string) $htmlResponse->getBody());
+        self::assertSame('DENY', $htmlResponse->getHeaderLine('X-Frame-Options'));
+        self::assertSame('nosniff', $htmlResponse->getHeaderLine('X-Content-Type-Options'));
+        self::assertSame(SecurityHeadersMiddleware::DEFAULT_CONTENT_SECURITY_POLICY, $htmlResponse->getHeaderLine('Content-Security-Policy'));
+        self::assertNotSame('', $htmlResponse->getHeaderLine(HttpKernel::CORRELATION_ID_HEADER));
+        self::assertSame(['high_first', 'high_second'], $calls);
+    }
+
+    public function testModuleRejectsInvalidTaggedNotFoundHandler(): void
+    {
+        $badNotFoundModule = new class implements ModuleInterface {
+            public function name(): string
+            {
+                return 'test.bad_not_found';
+            }
+
+            public function dependencies(): array
+            {
+                return [RoutingModule::NAME];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton('invalid.not_found', static fn(): object => new stdClass(), [NotFoundHandlerInterface::SERVICE_TAG]);
+            }
+
+            public function boot(ContainerInterface $container): void {}
+        };
+
+        $kernel = new Kernel([new RoutingModule(), $badNotFoundModule]);
+        $kernel->boot();
+
+        try {
+            $kernel->container()->get(HttpKernel::class);
+            self::fail('Expected ContainerException wrapping RuntimeException for invalid not-found handler.');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(RuntimeException::class, $e->getPrevious());
+            self::assertStringContainsString(NotFoundHandlerInterface::SERVICE_TAG, $e->getPrevious()->getMessage());
+            self::assertStringContainsString(NotFoundHandlerInterface::class, $e->getPrevious()->getMessage());
         }
     }
 }
